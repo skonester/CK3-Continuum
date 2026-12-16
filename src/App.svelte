@@ -21,7 +21,8 @@
 </script>
 
 <svelte:head><title>{app.migration ? `${app.migration.origin.player || app.migration.origin.name} - CK3 Continuum` : 'CK3 Continuum'}</title></svelte:head>
-<svelte:window ondragenter={() => dragging++} ondragleave={() => dragging--} ondragover={event => event.preventDefault()} ondrop={drop} />
+<!-- Coming back from CK3 or Steam: there may be new saves, or a newly installed or updated game. -->
+<svelte:window onfocus={() => app.returned()} ondragenter={() => dragging++} ondragleave={() => dragging--} ondragover={event => event.preventDefault()} ondrop={drop} />
 
 <div class="top">
   {#if app.migration}

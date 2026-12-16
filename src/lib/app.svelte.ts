@@ -77,6 +77,9 @@ class App {
     const reply = await window.continuum?.gameStatus();
     if (reply?.ok) this.game = reply.value;
   }
+  async returned() {
+    await Promise.all([this.refresh(), this.game?.supported ? undefined : this.checkGame()]);
+  }
   async chooseGame() {
     this.clear();
     this.game = this.take(await window.continuum?.chooseGame()) || this.game;

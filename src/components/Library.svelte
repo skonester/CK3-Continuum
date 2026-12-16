@@ -21,9 +21,6 @@
   }
 </script>
 
-<!-- Saves appear and change as the player saves in CK3. -->
-<svelte:window onfocus={() => app.refresh()} />
-
 {#snippet row(save: Save, note: string, tone: string)}
   <button class="row" data-testid="save" onclick={() => app.open(save)}>
     <Shield arms={save.arms} />

@@ -126,7 +126,8 @@ handle('references:bundled', async () => {
 });
 
 const gameSetting = () => path.join(app.getPath('userData'), 'game-folder.json');
-const locateGame = async () => findGame(await savedFolder(gameSetting()));
+// The smoke test brings its own CK3 folder, so it runs the same with or without the game installed.
+const locateGame = async () => findGame(await savedFolder(gameSetting()), smoke ? async () => [] : undefined);
 const gameStatus = (game) => ({ version: game?.version || null, supported: Boolean(game?.supported), steam: /[\\/]steamapps[\\/]/i.test(game?.folder || '') });
 handle('game:status', async () => gameStatus(await locateGame()));
 handle('game:choose', async () => {
