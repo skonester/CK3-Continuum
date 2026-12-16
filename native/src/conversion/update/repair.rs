@@ -42,17 +42,21 @@ fn pattern(key: &[u8]) -> Vec<u8> {
     [&parts.join(&b'_')[..], b"_"].concat()
 }
 /// The one type every title in a group has, when the group is large enough to trust.
-fn shared<'a, K: std::hash::Hash + Eq>(
-    groups: HashMap<K, Vec<&'a [u8]>>,
-) -> HashMap<K, &'a [u8]> {
+fn shared<'a, K: std::hash::Hash + Eq>(groups: HashMap<K, Vec<&'a [u8]>>) -> HashMap<K, &'a [u8]> {
     groups
         .into_iter()
         .filter(|(_, types)| types.len() >= 10 && types.iter().all(|t| *t == types[0]))
         .map(|(key, types)| (key, types[0]))
         .collect()
 }
-/// Title types the conversion leaves empty, from what decides them in a fresh game.
-pub fn title_types(s: &State, reference: &State, report: &mut Report) -> Result<Option<State>> {
+/// Title types the conversion leaves empty: by the key's prefix, which is the game's own rule
+/// (common/title_types), else from what decides them in a fresh game.
+pub fn title_types(
+    s: &State,
+    reference: &State,
+    prefixes: &HashMap<String, String>,
+    report: &mut Report,
+) -> Result<Option<State>> {
     let (mut by_pattern, mut by_government) = (HashMap::new(), HashMap::new());
     for row in title_rows(reference)? {
         let Some(kind) = row.kind.filter(|k| !k.is_empty()) else {
@@ -77,8 +81,12 @@ pub fn title_types(s: &State, reference: &State, report: &mut Report) -> Result<
         if row.kind != Some(b"") {
             continue;
         }
-        let kind = by_pattern
-            .get(&pattern(row.key))
+        let kind = capture(re!(r"^(?:x_)?(?:[bcdkeh]_)?([a-z]+)_"), row.key)
+            .and_then(|prefix| prefixes.get(&string(prefix)))
+            .map(|kind| kind.as_bytes());
+        let kind = kind
+            .as_ref()
+            .or_else(|| by_pattern.get(&pattern(row.key)))
             .or_else(|| by_government.get(row.government?));
         let at = re!(r#"\btype=((?:"")?)\s"#)
             .captures(row.head)

@@ -20,6 +20,9 @@ for (const [name, text] of Object.entries({
   'landed_titles/titles.txt': 'c_home = {\n\tb_home = {\n\t\tprovince = 1\n\t}\n}\nc_away = {\n\tb_away = {\n\t\tprovince = 2\n\t}\n}\n',
   'governments/governments.txt': 'feudal_government = {\n}\n',
   'genes/01_genes.txt': 'morph_genes = {\n\tnose = {\n\t\tsmall = { index = 0 }\n\t\tbig = { index = 1 }\n\t}\n}\n',
+  'title_types/types.txt': 'title_type_noble_family = {\n\tprefix = nf\n}\n',
+  'religion/faith_types/faiths.txt': 'sunni = {\n}\ncatholic = {\n}\n',
+  'religion/rite_types/rites.txt': 'shafii = {\n\tfaith = sunni\n}\nhanafi = {\n\tfaith = sunni\n}\nroman_rite = {\n\tfaith = catholic\n}\n',
   'roads/road_types/roads.txt': '# roads\nroad_a = {\n}\n',
   'culture/innovations/innovations.txt': 'innovation_heavy_plow = {\n\tculture_era = culture_era_tribal\n}\n'
 })) {
@@ -56,7 +59,7 @@ async function run(mode, input, witness, ref = reference(), user, keepMods) {
 
 test('preparing a 1.20 save writes what the 1.21 conversion drops', async () => {
   const { text, result, edited } = await run(PREPARE, save('1.20.1.1', old));
-  assert.deepEqual(edited, { R19: 0, mods: 0, R53: 1, R33: 1, R34: 1, R41: 1, R48: 0 });
+  assert.deepEqual(edited, { R19: 0, mods: 0, R53: 1, R33: 1, R34: 1, R41: 1, R48: 0, baronies: 2 });
   assert.match(text, /version="1\.20\.1\.1"/);
   assert.ok(text.includes('special_district=1\n\t\t\tspecial_district_type=danevirke_01_district'));
   assert.ok(text.includes('districts={ 2 4294967295 }'));
@@ -70,15 +73,40 @@ test('preparing a 1.20 save writes what the 1.21 conversion drops', async () => 
 test('repairing a converted save restores it from the 1.20 save and the reference', async () => {
   const input = save('1.21.2', converted + titles(11) + people + cultures('innovation_prosperity_01') + counties(4294967295));
   const { text, edited } = await run(REPAIR, input, save('1.20.1.1', old));
-  assert.deepEqual(edited, { R35: 1, R36: 1, R37: 1, R38: 0, R39: 2, R40: 1, R47: 1, R44: 1, R45: 0, R46: 0, R42: 1, R51: 0, R52: 1, R55: 1 });
+  assert.deepEqual(edited, { R35: 1, R36: 1, R37: 1, R38: 0, R39: 2, R40: 1, R47: 1, R44: 1, R45: 0, R46: 0, R42: 1, R51: 0, R52: 1, R55: 1, cultures: 0, faiths: 0, baronies: 2, blanks: 0 });
   assert.ok(text.includes('1={\n\t\t\ttype=castle_02\n'));
-  assert.ok(text.includes('key="b_home"\n\tholder=10'));
+  assert.ok(text.includes('key="b_home"\n\tde_facto_liege=1\n\tholder=10'));
   assert.ok(text.includes('province_size_value=300\n\t\tprovince_size_level=3'));
   assert.ok(text.includes('decision_cooldowns={\n\t\t\tkept_decision=980.1.1\n'));
   assert.ok(text.includes('claim={ {\n\t\t\t\ttitle=1\n\t\t\t\tpressed=yes\n'));
   assert.ok(text.includes('1={\n\tclaim={ 10 }\n\tkey="c_home"'));
   assert.ok(text.includes('c_home={\n\t\t\tculture=5'));
   assert.ok(text.includes('type=innovation_heavy_plow'));
+});
+test('a repair gives cultures, faiths, title types and baronies the names 1.21 looks for', async () => {
+  const culture = (id, key, rest = 'head_determination=head_determination_domain') => `\t\t${id}={\n\t\t\tculture_template="${key}"\n\t\t\thead=99\n\t\t\tacceptance={\n\t\t\t\t1=5\n\t\t\t}\n\t\t\tname="${key}"\n\t\t\tethos=ethos_stoic\t\t\t${rest}\t\t}\n`;
+  const manager = (rows, list) => `culture_manager={\n\tcultures={\n${rows.join('')}\t}\n\ttemplate_cultures={ ${list} }\n}\n`;
+  const fresh = save('1.21.2', converted + manager([culture(0, 'norse'), culture(1, 'icelandic', 'head_determination=head_determination_herd\t\t\tparents={ 0 }'), culture(2, 'czech')], '0 1 2'));
+  const creed = (id, head, tag) => `\t\t${id}={\n\t\t\t${head}\n\t\t\tdata={\n\t\t\t\ttag="${tag}"\n\t\t\t}\n\t\t}\n`;
+  const body = converted
+    + 'landed_titles={\n\tlanded_titles={\n1={\n\ttype=title_type_default_static\tkey=c_home\n\tde_jure_liege=9\n\tholder=10\n}\n2={\n\ttype=title_type_default_static\tkey=b_home\n\tde_jure_liege=1\n\tholder=10\n}\n3={\n\ttype=""\tkey=x_c_nf_7\n\tholder=11\n}\n\t}\n}\n'
+    + 'living={\n10={\n\tculture=7\n\trite=5\n\tmodifier={\n\t\tmodifier=""\t\texpiration_date=1.1.1\n\t\tdesc="a } b"\n\t}\n}\n11={\n\tculture=7\n\trite=4\n}\n12={\n\tculture=7\n\trite=5\n}\n}\n'
+    + `faiths={\n\tdatabase={\n${creed(3, 'faith_type=catholic\t\t\treligion=1', 'catholic')}${creed(4, 'faith_type=""\t\t\treligion=2', 'maturidi')}${creed(5, 'faith_type=""\t\t\treligion=2', 'ashari')}\t}\n}\n`
+    + `rites={\n\tdatabase={\n${creed(3, 'rite_type=roman_rite\t\t\tfaith=3', 'catholic')}${creed(4, 'faith=4', 'maturidi')}${creed(5, 'faith=5', 'ashari')}\t}\n}\n`
+    + manager([culture(7, 'norse', 'invalid=""'), culture(8, 'czech', 'invalid=""')], '7 8');
+  const { text, edited } = await run(REPAIR, save('1.21.2', body), save('1.20.1.1', old), fresh);
+  assert.ok(text.includes('template_cultures={ 7 9 8 }'));
+  const added = text.slice(text.indexOf('\t\t9={'), text.indexOf('template_cultures'));
+  assert.ok(added.includes('culture_template="icelandic"\n\t\t\tname="icelandic"') && added.includes('parents={ 7 }'));
+  assert.ok(!text.includes('invalid=""') && text.includes('key=x_c_nf_7') && text.includes('type=title_type_noble_family'));
+  // Both schools are Sunni; the larger one answers to the name.
+  assert.equal(text.split('faith_type=sunni').length, 3);
+  assert.ok(text.includes('5={\n\t\t\tfaith_type=sunni\t\t\treligion=2\n\t\t\tdata={\n\t\t\t\ttag="sunni"'));
+  assert.ok(text.includes('rite_type=shafii\t\t\tfaith=5\n\t\t\tdata={\n\t\t\t\ttag="shafii"'));
+  assert.ok(text.includes('tag="hanafi"') && text.includes('tag="roman_rite"') && text.includes('faith=3\n\t\t\tdata={\n\t\t\t\ttag="roman_rite"'));
+  assert.ok(text.includes('key=b_home\n\tde_facto_liege=1\n') && text.includes('de_jure_liege=9\n\tde_jure_vassals={ 2 }'));
+  assert.ok(!text.includes('modifier=""') && text.includes('rite=5\n}\n11={'));
+  assert.deepEqual([edited.R38, edited.baronies, edited.blanks], [1, 2, 1]);
 });
 test('wrong versions, dates, folders and changed saves are refused', async () => {
   const input = save('1.20.1.1', old), later = save('1.21.2', converted + titles(10) + people + cultures('innovation_heavy_plow') + counties(5), '1066.9.16');

@@ -8,6 +8,7 @@ mod facts;
 mod gene_tables;
 mod genes;
 mod host;
+mod lookups;
 mod map;
 mod realm;
 mod repair;
@@ -143,6 +144,18 @@ fn innovation_eras(game: &Path) -> Result<HashMap<String, String>> {
     }
     Ok(out)
 }
+/// The prefix in a title's key, and the type it stands for.
+fn title_prefixes(game: &Path) -> Result<HashMap<String, String>> {
+    let mut out = HashMap::new();
+    for file in script_files(&game.join("common/title_types"), false) {
+        for (key, body) in top_blocks(&read_script(&file)?) {
+            if let Some(m) = rx!(r"(?m)^\s*prefix\s*=\s*(\w+)").captures(body) {
+                out.insert(m[1].to_owned(), key.to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
 /// `game` is the installed game's `game` folder, `user` its folder in Documents.
 fn run(
     state: State,
@@ -177,14 +190,20 @@ fn run(
             let facts = province_facts(s, &host, &map, true)?;
             carry::duchy_capitals(s, s, &host, &facts, r)
         })?;
+        run.rule("baronies", "Baronies and their counties", lookups::baronies)?;
         return Ok((run.state, run.rules));
     };
     let eras = innovation_eras(game)?;
+    let prefixes = title_prefixes(game)?;
+    run.rule("cultures", "Cultures", |s, r| {
+        lookups::cultures(s, reference, r)
+    })?;
+    run.rule("faiths", "Faiths", |s, r| lookups::faiths(s, game, r))?;
     run.rule("R35", "Wonders", |s, r| carry::wonders(s, old, &host, r))?;
     run.rule("R36", "Roads", |s, r| carry::roads(s, reference, &roads, r))?;
     run.rule("R37", "Baronies", |s, r| carry::baronies(s, old, &map, r))?;
     run.rule("R38", "Title types", |s, r| {
-        repair::title_types(s, reference, r)
+        repair::title_types(s, reference, &prefixes, r)
     })?;
     run.rule("R39", "Empty cooldowns", repair::empty_cooldowns)?;
     run.rule("R40", "Province sizes", |s, r| {
@@ -217,6 +236,8 @@ fn run(
     run.rule("R55", "Claims on lost land", |s, r| {
         repair::lost_land(s, old, &map, r)
     })?;
+    run.rule("baronies", "Baronies and their counties", lookups::baronies)?;
+    run.rule("blanks", "Leftovers 1.21 could not read", lookups::blanks)?;
     Ok((run.state, run.rules))
 }
 
