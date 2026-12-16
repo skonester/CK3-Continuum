@@ -15,6 +15,8 @@ export class Migration {
   results = $state.raw<ConversionSummary[]>([]);
   place = $state.raw<Place>()!;
   finished = $state(false);
+  /** Whether the campaign goes on with the mods it was played with. */
+  keepMods = $state(false);
 
   constructor(origin: Save, saves: Save[]) {
     this.origin = this.save = origin;
@@ -149,6 +151,7 @@ class App {
         const summary = this.take(await window.continuum.convert({
           mode, source: migration.save.path,
           witness: id === 'repair' ? (migration.prepared || originOf(migration.save, this.saves))?.path : undefined,
+          keepMods: migration.keepMods,
           reference: id === 'to120' && !this.bundled.includes('1.20.0.3') ? this.reference120?.path : undefined
         }));
         if (!summary) return;

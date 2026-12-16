@@ -2,6 +2,8 @@ node_modules/
 dist/
 release/
 native/target/
+updater/python/
+__pycache__/
 native/test-output/
 test-output/
 *.node

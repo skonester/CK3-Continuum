@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fade } from 'svelte/transition';
   import { app, type Migration } from '../lib/app.svelte';
-  import { ago } from '../lib/format';
+  import { ago, count } from '../lib/format';
   import { savedTooLate, type Step } from '../lib/plan';
   import Icon from './Icon.svelte';
   import Progress from './Progress.svelte';
@@ -13,6 +13,7 @@
     prepare: 'CK3 1.21 loses wonders, buildings and roads when it loads a 1.20 save. This makes a copy that keeps them.',
     repair: 'Restores what CK3 dropped when it loaded the prepared save, such as holding levels, buildings and baronies.'
   };
+  const faces = $derived(migration.results.at(-1)?.faces || []);
   const tooLate = $derived(migration.prepared && !app.fromGame ? savedTooLate(migration.prepared, app.saves) : undefined);
 
   // While the player is in CK3 or starting a new game, watch for the save they come back with.
@@ -27,6 +28,12 @@
   {#if app.working === 'convert'}
     <Progress />
   {:else if step.id === 'play'}
+    {#if faces.length}
+      <div class="need" data-testid="faces">
+        <h3>About the faces</h3>
+        {#each faces as note (note)}<p>{note}.</p>{/each}
+      </div>
+    {/if}
     {#if app.fromGame}
       <div class="found" in:fade={{ duration: 200 }} data-testid="found">
         <Icon name="check" />
@@ -80,6 +87,13 @@
         </div>
       </div>
     {:else}
+      {#if migration.save.mods && step.id !== 'repair'}
+        <fieldset data-testid="mods">
+          <legend>This campaign used {count(migration.save.mods)} {migration.save.mods === 1 ? 'mod' : 'mods'}</legend>
+          <label><input type="radio" bind:group={migration.keepMods} value={false} /><span><strong>Play without them</strong><br /><span class="soft small">Takes the mods out of the save. Nothing to install or update. Faces are converted to plain CK3.</span></span></label>
+          <label><input type="radio" bind:group={migration.keepMods} value={true} /><span><strong>Keep using mods</strong><br /><span class="soft small">Turn on the mods you want in the CK3 launcher first. Faces are converted to match them.</span></span></label>
+        </fieldset>
+      {/if}
       <div class="actions">
         <button class="button primary" data-testid="run" disabled={!!app.working} onclick={() => app.run()}>{step.id === 'repair' ? 'Finish the conversion' : 'Convert'}</button>
         <span class="soft small">{app.library.folder ? 'The new save goes in your CK3 save folder.' : 'You choose where the new save goes.'}</span>
@@ -91,6 +105,10 @@
 <style>
   .body { display: grid; gap: 14px; padding: 8px 0 10px; }
   ol { display: grid; gap: 6px; padding-left: 1.4em; }
+  fieldset { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  legend { padding: 0 6px; }
+  label { display: flex; gap: 10px; cursor: pointer; }
+  label input { flex: none; margin: 4px 0 0; accent-color: var(--accent); }
   li::marker { color: var(--soft); }
   strong { overflow-wrap: anywhere; }
   .need { display: grid; gap: 10px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }

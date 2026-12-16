@@ -41,7 +41,9 @@ function reportFor(result, sourceName, outputName) {
     sourceName, outputName, engineTested: false, compatibility: 'unverified',
     warnings: result.profile === PREPARE ? [
         'Not finished yet. Load this save in CK3 1.21, save immediately without unpausing, then open that new save here and repair it with this file as the 1.20 save.',
-        "Counties, baronies and titles that 1.21 moved or removed are left to CK3's own conversion, which can reassign some of them.",
+        'Titles were moved to the 1.21 map. Some counties have new holders or a new duchy; the rules section of the report lists them.',
+        ...(result.rules || []).filter(rule => ['R54', 'R50', 'R56'].includes(rule.id) && rule.left)
+          .map(rule => `${rule.name} could not be updated in this save, so CK3's own conversion decides. ${rule.notes[0]}`),
         UNWRITTEN
       ] : result.profile === REPAIR ? ['Load, advance time, save, exit, and reload in CK3 before continuing this campaign.', UNWRITTEN]
       : result.profile === 'roundtrip'
@@ -102,6 +104,7 @@ async function commitCandidate(stagedSave, destination, report) {
   return { outputName: path.basename(destination), reportName: path.basename(reportPath),
     profile: report.profile, counts: report.counts, outputBytes: report.outputBytes,
     outputSha256: report.outputSha256, warnings: report.warnings, engineTested: false,
-    compatibilityAfter: report.compatibilityAfter, contentMigration: report.contentMigration, portraitMigration: report.portraitMigration };
+    compatibilityAfter: report.compatibilityAfter, contentMigration: report.contentMigration, portraitMigration: report.portraitMigration,
+    faces: report.rules?.find(rule => rule.id === 'R19')?.notes || [] };
 }
 module.exports = { reportFor, commitCandidate, supportedSourceVersion, supportedReference, targetVersion, PREPARE, REPAIR, WARNINGS };

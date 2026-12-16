@@ -48,18 +48,20 @@ async function readSave(file) {
   if (!info.isFile()) throw new Error('Choose a .ck3 save file.');
   const entry = {
     path: file, name: path.basename(file, path.extname(file)), modified: info.mtimeMs, bytes: info.size,
-    readable: false, version: '', date: '', player: '', title: '', ironman: false, arms: null, profile: null
+    readable: false, version: '', date: '', player: '', title: '', ironman: false, mods: 0, arms: null, profile: null
   };
   // SAV, format (2), kind (2), checksum (8), metadata length (8). Kinds 00 and 02 hold text.
   const header = /^SAV\d\d(\d\d)[0-9a-f]{8}([0-9a-f]{8})\r?\n/i.exec((await readHead(file, 32)).toString('latin1'));
   const length = header ? parseInt(header[2], 16) : 0;
   if (!header || !['00', '02'].includes(header[1]) || !length || length > MAX_METADATA) return entry;
-  const fields = readFields((await readHead(file, header[0].length + length)).subarray(header[0].length).toString('utf8'));
+  const metadata = (await readHead(file, header[0].length + length)).subarray(header[0].length).toString('utf8');
+  const fields = readFields(metadata);
   const get = key => (fields.get(key) || '').replace(/[\u0000-\u001f]/g, '');
   const arms = key => get('meta_coat_of_arms/' + key);
   return {
     ...entry, readable: Boolean(get('version')), version: get('version'), date: get('meta_date'),
     player: get('meta_player_name'), title: get('meta_title_name'), ironman: get('ironman') === 'yes',
+    mods: /\n\tmods=\{([^{}]*)\}/.exec(metadata)?.[1].match(/"[^"]*"/g)?.length || 0,
     arms: arms('color1') ? { pattern: arms('pattern'), color1: arms('color1'), color2: arms('color2'), emblem: arms('colored_emblem/color1') } : null,
     profile: await profileOf(file)
   };

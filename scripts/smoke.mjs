@@ -15,8 +15,8 @@ const folder = path.join(home, 'Paradox Interactive/Crusader Kings III/save game
 await mkdir(folder, { recursive: true });
 const file = name => path.join(folder, name + '.ck3');
 
-function fixture(version, date = '1243.5.10', player = 'Bárbara') {
-  const meta = `meta_data={ version="${version}" meta_player_name="${player}" meta_title_name="A test realm" meta_date=${date} save_game_version=15 portraits_version=5 meta_coat_of_arms={ pattern="pattern_solid.dds" color1=green color2=yellow colored_emblem={ color1=white } } }\n`;
+function fixture(version, date = '1243.5.10', player = 'Bárbara', mods = '') {
+  const meta = `meta_data={ version="${version}" meta_player_name="${player}" meta_title_name="A test realm" meta_date=${date} save_game_version=15 portraits_version=5 meta_coat_of_arms={ pattern="pattern_solid.dds" color1=green color2=yellow colored_emblem={ color1=white } }${mods} }\n`;
   return Buffer.from('SAV010000000000' + Buffer.byteLength(meta).toString(16).padStart(8, '0') + '\n' + meta + 'provinces={ 1={} 2={} }\ntriggered_event={}\ntriggered_event={}\nliving={ 10={} }\nreligion={ religions={ 0={ template=christianity_religion } } faiths={ 11={ template=orthodox } } }\nlanded_titles={ landed_titles={ 1184={ key=e_byzantium name="Test realm" holder=10 } } }\n');
 }
 const hash = async name => createHash('sha256').update(await readFile(file(name))).digest('hex');
@@ -170,8 +170,24 @@ try {
   expect(requests.at(-1).gameDir).toBe(path.join(game, 'game'));
   expect((await readdir(folder)).filter(n => n.startsWith('.'))).toEqual([]);
 
-  // A broken file explains itself, and the app carries on.
+  // A campaign with mods is asked about them, and goes without them unless the player says so.
   await home_();
+  for (const [title, keep] of [['Modded one', false], ['Modded two', true]]) {
+    await writeFile(file(title), fixture('1.20.1.1', '1300.1.1', 'Ana', '\n\tmods={ "mod/a.mod" "mod/b.mod" }\n'));
+    await refresh();
+    await row(title).click();
+    await expect(page.getByTestId('mods')).toContainText('This campaign used 2 mods');
+    await expect(page.getByRole('radio', { name: 'Play without them' })).toBeChecked();
+    if (keep) await page.getByRole('radio', { name: 'Keep using mods' }).check();
+    else await shot('05-mods');
+    await page.getByTestId('run').click();
+    await expect(page.getByText('Waiting for your new save')).toBeVisible({ timeout: 30_000 });
+    const last = JSON.parse((await readFile(path.join(home, 'requests.jsonl'), 'utf8')).trim().split('\n').at(-1));
+    expect([name(last.filePath), last.keepMods]).toEqual([title, keep]);
+    await home_();
+  }
+
+  // A broken file explains itself, and the app carries on.
   await expect(row('Old campaign_converted_to_1.21')).toContainText('Converted');
   const broken = path.join(home, 'broken.ck3');
   await writeFile(broken, 'not a save');
@@ -182,5 +198,5 @@ try {
   expect(await hash('Old campaign')).toBe(original);
   expect(errors).toEqual([]);
   await writeFile(path.join(out, 'desktop-verification.json'), JSON.stringify({ passed: true, version: appVersion, packaged, originalUnchanged: true, rendererErrors: errors }, null, 2));
-  console.log('Desktop smoke passed: save list, details, cancellation, full 1.16 to 1.21 chain, wrong-day guard, resuming, error recovery, original unchanged.');
+  console.log('Desktop smoke passed: save list, details, cancellation, full 1.16 to 1.21 chain, wrong-day guard, resuming, mods, error recovery, original unchanged.');
 } finally { await desktop.close(); }

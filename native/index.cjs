@@ -37,13 +37,13 @@ exports.writeCandidate = function writeCandidate(input, output, expected, mode, 
   return job;
 };
 
-exports.updateSave = function updateSave(input, output, expected, mode, reference, gameDir, witness) {
-  for (const value of [input, output, reference, gameDir, ...(witness === undefined ? [] : [witness])]) {
+exports.updateSave = function updateSave(input, output, expected, mode, reference, gameDir, witness, userDir, keepMods = false) {
+  for (const value of [input, output, reference, gameDir, ...[witness, userDir].filter(value => value !== undefined)]) {
     if (typeof value !== 'string' || !value || value.includes('\0')) return Promise.reject(new TypeError('Expected a nonempty path without NUL bytes.'));
   }
   if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) return Promise.reject(new TypeError('Expected the inspected gamestate SHA-256.'));
   if (!['prepare-1.20-to-1.21', 'repair-1.21'].includes(mode)) return Promise.reject(new TypeError('Unknown conversion profile.'));
-  const job = queue.then(() => binding.updateSave(input, output, expected, mode, reference, gameDir, witness));
+  const job = queue.then(() => binding.updateSave(input, output, expected, mode, reference, gameDir, witness, userDir, Boolean(keepMods)));
   queue = job.catch(() => {});
   return job;
 };

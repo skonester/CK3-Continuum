@@ -3,7 +3,10 @@
 //! A Rust port of ck3-save-updater, copyright (c) 2026 Dustin Darcy
 //! (https://github.com/djdarcy/ck3-save-updater), PolyForm Noncommercial 1.0.0.
 mod carry;
+mod faces;
 mod facts;
+mod gene_tables;
+mod genes;
 mod host;
 mod map;
 mod realm;
@@ -140,12 +143,14 @@ fn innovation_eras(game: &Path) -> Result<HashMap<String, String>> {
     }
     Ok(out)
 }
-/// `game` is the installed game's `game` folder.
+/// `game` is the installed game's `game` folder, `user` its folder in Documents.
 fn run(
     state: State,
     reference: &State,
     witness: Option<&State>,
     game: &Path,
+    user: Option<&Path>,
+    keep_mods: bool,
 ) -> Result<(State, Vec<UpdateRule>)> {
     let host = HostRules::load(game)?;
     let map = GameMap::load(game)?;
@@ -155,6 +160,12 @@ fn run(
         rules: Vec::new(),
     };
     let Some(old) = witness else {
+        run.rule("R19", "Faces", |s, r| {
+            faces::faces(s, reference, game, user, keep_mods, r)
+        })?;
+        if !keep_mods {
+            run.rule("mods", "Mods removed", faces::forget_mods)?;
+        }
         run.rule("R53", "Prosperity innovations", carry::prosperity)?;
         run.rule("R33", "Wonders", |s, r| carry::wonders(s, s, &host, r))?;
         run.rule("R34", "Roads", |s, r| carry::roads(s, reference, &roads, r))?;
@@ -236,6 +247,10 @@ fn version(game: &[u8]) -> String {
 fn date(game: &[u8]) -> String {
     string(meta(game, re!(r#"(?m)^\s*meta_date="?(-?\d+\.\d+\.\d+)"#)))
 }
+/// Just past the `meta_data` block.
+fn meta_end(s: &State) -> Result<usize> {
+    Ok(s.locate("meta_data")?.map_or(0, |b| b.close + 1))
+}
 fn expect_version(game: &[u8], wanted: &str, what: &str) -> Result<()> {
     let found = version(game);
     if found != wanted && !found.starts_with(&format!("{wanted}.")) {
@@ -290,15 +305,27 @@ fn update(task: &UpdateTask) -> Result<UpdateResult> {
     };
     let before = compatibility::audit(&game)?;
     let reference = State::new(reference)?;
-    let (state, rules) = run(State::new(game)?, &reference, witness.as_ref(), game_folder)?;
+    let state = State::new(game)?;
+    let after_meta = outer.len() - meta_end(&state)?.min(outer.len());
+    let (state, rules) = run(
+        state,
+        &reference,
+        witness.as_ref(),
+        game_folder,
+        task.user_dir.as_deref().map(Path::new),
+        task.keep_mods,
+    )?;
     drop((reference, witness));
+    // The rules may edit `meta_data`, and the save repeats it in front.
+    let outer_end = meta_end(&state)? + after_meta;
     let next = state.g;
     if next.len() > LIMIT {
         return Err(fail("the updated save exceeds 512 MiB"));
     }
-    if next.get(..outer.len()) != Some(&outer[..]) {
-        return Err(fail("the update changed the save's metadata"));
-    }
+    let outer = next
+        .get(..outer_end)
+        .ok_or_else(|| fail("the update cut the save's metadata short"))?
+        .to_vec();
     let after = compatibility::audit(&next)?;
     for ((code, path), count) in &after.errors {
         let known = before.errors.get(&(code.clone(), path.clone()));
@@ -354,6 +381,8 @@ pub struct UpdateTask {
     reference: String,
     game_dir: String,
     witness: Option<String>,
+    user_dir: Option<String>,
+    keep_mods: bool,
 }
 #[napi]
 impl Task for UpdateTask {
@@ -375,6 +404,8 @@ pub fn update_save(
     reference: String,
     game_dir: String,
     witness: Option<String>,
+    user_dir: Option<String>,
+    keep_mods: Option<bool>,
 ) -> AsyncTask<UpdateTask> {
     AsyncTask::new(UpdateTask {
         input,
@@ -384,5 +415,7 @@ pub fn update_save(
         reference,
         game_dir,
         witness,
+        user_dir,
+        keep_mods: keep_mods.unwrap_or(false),
     })
 }

@@ -26,6 +26,7 @@ jobs:
       - name: Select Rust
         run: rustup override set 1.94.0
       - run: npm ci
+      - run: npm run python
       - run: npm run native:build
       - run: cargo test --manifest-path native/Cargo.toml --lib --locked
       - run: npm run build

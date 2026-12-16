@@ -41,7 +41,8 @@ function handle(channel, fn) {
 }
 function runNative(request) {
   return new Promise((resolve, reject) => {
-    const nativePath = app.isPackaged ? path.join(process.resourcesPath, 'native/index.cjs') : path.join(__dirname, '../native/index.cjs');
+    const resources = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
+    const nativePath = path.join(resources, 'native/index.cjs'), updaterPath = path.join(resources, 'updater');
     const child = utilityProcess.fork(path.join(__dirname, 'inspect-worker.cjs'), [], {
       serviceName: ['convert', 'update'].includes(request.operation) ? 'CK3 test conversion' : 'CK3 save inspector', stdio: 'pipe'
     });
@@ -54,9 +55,9 @@ function runNative(request) {
       child.kill();
       if (error) reject(error); else resolve(result);
     };
-    const timeout = setTimeout(() => finish(new Error('The save operation timed out after five minutes.')), 300_000);
+    const timeout = setTimeout(() => finish(new Error('The save operation timed out after ten minutes.')), 600_000);
     job = { cancel: () => finish(Object.assign(new Error('Operation cancelled.'), { code: 'CANCELLED' })) };
-    child.on('spawn', () => child.postMessage({ ...request, nativePath }));
+    child.on('spawn', () => child.postMessage({ ...request, nativePath, updaterPath }));
     child.on('message', (data) => data.ok ? finish(null, data.value) : finish(new Error(data.error)));
     child.on('error', (error) => finish(error));
     child.on('exit', (code) => finish(new Error('The save process exited unexpectedly (' + code + ').')));
@@ -154,7 +155,7 @@ async function outputFile(source, witness, mode) {
   });
   return selected.canceled || !selected.filePath ? null : path.resolve(selected.filePath);
 }
-handle('saves:convert', ({ mode, source, witness, reference } = {}) => exclusive(async () => {
+handle('saves:convert', ({ mode, source, witness, reference, keepMods } = {}) => exclusive(async () => {
   if (!MODES.includes(mode)) throw new Error('Unknown conversion.');
   const from = await readSave(givenFile(source));
   const target = targetVersion(mode);
@@ -184,7 +185,7 @@ handle('saves:convert', ({ mode, source, witness, reference } = {}) => exclusive
     const result = await runNative({
       operation: update ? 'update' : 'convert', filePath: source, outputPath,
       expected: inspection.gamestateSha256, mode, referencePath: example?.path,
-      gameDir: game?.game, witnessPath: before?.path
+      gameDir: game?.game, witnessPath: before?.path, userDir: path.dirname(gameFolder()), keepMods: keepMods === true
     });
     const report = reportFor(result, path.basename(source), path.basename(destination));
     const summary = await commitCandidate(outputPath, destination, report);

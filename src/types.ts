@@ -7,17 +7,21 @@ export interface Save {
   /** False for binary saves (Ironman) and files that are not saves. */
   readable: boolean;
   version: string; date: string; player: string; title: string; ironman: boolean;
+  /** How many mods the campaign was played with. */
+  mods: number;
   arms: Arms | null;
   /** The conversion that wrote this save, if this app made it. */
   profile: string | null;
 }
 export type ConversionMode = 'roundtrip' | 'experimental-1.16.1-to-1.19.0.6' | 'experimental-random-regions-1.16.1-to-1.19.0.6' | 'experimental-1.19.0.6-to-1.20.0.3' | 'prepare-1.20-to-1.21' | 'repair-1.21';
-export interface ConversionRequest { mode: ConversionMode; source: string; witness?: string; reference?: string }
+export interface ConversionRequest { mode: ConversionMode; source: string; witness?: string; reference?: string; keepMods?: boolean }
 export interface ConversionSummary {
   output: Save;
   outputName: string; reportName: string; profile: string; counts: Record<string, number>;
   outputBytes: number; outputSha256: string; warnings: string[]; engineTested: boolean;
   compatibilityAfter?: CompatibilityReport; contentMigration?: ContentMigration; portraitMigration?: PortraitMigration;
+  /** What the player should know about how faces were carried over. */
+  faces?: string[];
 }
 export interface InspectedSave { name: string; inspectedAt: string; inspection: SaveInspection }
 export interface GameStatus { version: string | null; supported: boolean; steam: boolean }

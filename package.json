@@ -1,7 +1,7 @@
 {
   "name": "ck3-continuum",
   "productName": "CK3 Continuum",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A local CK3 save inspection and migration research desktop prototype.",
   "author": "CK3 Continuum contributors",
   "license": "SEE LICENSE IN LICENSE",
@@ -14,14 +14,15 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:ui": "vite --host 127.0.0.1",
+    "python": "node scripts/fetch-python.mjs",
     "native:build": "node native/scripts/build.cjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "build": "npm run check && vite build",
     "start": "node scripts/start.mjs",
     "test": "node --test native/test/*.test.cjs tests/*.test.cjs",
     "test:desktop": "node scripts/smoke.mjs",
-    "package": "npm run native:build && npm run build && electron-builder --win --x64 --publish never",
-    "package:dir": "npm run native:build && npm run build && electron-builder --win --dir --x64",
+    "package": "npm run python && npm run native:build && npm run build && electron-builder --win --x64 --publish never",
+    "package:dir": "npm run python && npm run native:build && npm run build && electron-builder --win --dir --x64",
     "test:portable": "node scripts/smoke-portable.mjs"
   },
   "devDependencies": {
@@ -38,7 +39,7 @@
     "appId": "org.ck3continuum.prototype",
     "asar": true,
     "directories": {
-      "output": "release-0.5.0"
+      "output": "release-0.6.0"
     },
     "files": [
       "dist/**/*",
@@ -55,6 +56,14 @@
           "JOMINI-LICENSE.txt",
           "CK3-SAVE-UPDATER-LICENSE.txt",
           "BASE64-LICENSE.txt"
+        ]
+      },
+      {
+        "from": "updater",
+        "to": "updater",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
         ]
       },
       {

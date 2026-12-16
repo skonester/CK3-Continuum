@@ -19,13 +19,14 @@ test('metadata fields keep their path and first value', () => {
 });
 test('saves are listed newest first from their header, and unreadable ones are marked', async () => {
   const root = await folder();
-  await fs.writeFile(path.join(root, 'old.ck3'), save('1.20.1.1'));
+  await fs.writeFile(path.join(root, 'old.ck3'), save('1.20.1.1', { extra: '\tmods={ "mod/a.mod" "mod/b.mod" }\n' }));
   await fs.utimes(path.join(root, 'old.ck3'), 1000, 1000);
   await fs.writeFile(path.join(root, 'binary.CK3'), save('1.21.2', { kind: '03' }));
   await fs.utimes(path.join(root, 'binary.CK3'), 2000, 2000);
   await fs.writeFile(path.join(root, 'notes.txt'), 'no');
   const [binary, old] = await listSaves(root);
   assert.equal(binary.readable, false);
+  assert.equal(old.mods, 2);
   assert.deepEqual([old.name, old.version, old.player, old.date, old.profile], ['old', '1.20.1.1', 'King "Bárbara"', '1066.9.15', null]);
   assert.deepEqual(old.arms, { pattern: 'pattern_solid.dds', color1: 'green', color2: 'yellow', emblem: 'white' });
   await fs.writeFile(path.join(root, 'broken.ck3'), 'not a save');

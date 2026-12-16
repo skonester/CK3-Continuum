@@ -13,6 +13,15 @@ ck3-save-updater 0.6.202
   compatibility checks in native/src/conversion/{portraits,content,compatibility}.rs and
   scripts/build-compatibility-data.py are adapted from it.
 
+  updater/ck3_save_migrator/ is the updater itself, with small changes listed in updater/README.md.
+
+dazzle-lib 0.8.2
+  Copyright (c) Dustin Darcy. License in updater/dazzle_lib/LICENSE.
+
+Python 3.11.9
+  Copyright (c) Python Software Foundation. PSF License; updater/python/LICENSE.txt. Downloaded from
+  python.org for the build and included unchanged in releases.
+
 Jomini 0.35.0
   Copyright Nick Babcock, https://github.com/rakaly/jomini
   MIT; native/JOMINI-LICENSE.txt. Source in vendor/jomini/.

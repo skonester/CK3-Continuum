@@ -49,4 +49,4 @@ export interface UpdateResult {
   compatibilityBefore: CompatibilityReport; compatibilityAfter: CompatibilityReport;
 }
 /** CK3 1.20 -> 1.21, before (prepare) and after (repair) the game's own conversion. Creates a new file. `gameDir` is the installed game's `game` folder; repair also needs the 1.20 save of the same date as `witness`. */
-export function updateSave(input: string, output: string, expected: string, mode: 'prepare-1.20-to-1.21' | 'repair-1.21', reference: string, gameDir: string, witness?: string): Promise<UpdateResult>;
+export function updateSave(input: string, output: string, expected: string, mode: 'prepare-1.20-to-1.21' | 'repair-1.21', reference: string, gameDir: string, witness?: string, userDir?: string, keepMods?: boolean): Promise<UpdateResult>;
