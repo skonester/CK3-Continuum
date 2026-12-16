@@ -1,7 +1,7 @@
 {
   "name": "ck3-continuum",
   "productName": "CK3 Continuum",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A local CK3 save inspection and migration research desktop prototype.",
   "author": "CK3 Continuum contributors",
   "license": "SEE LICENSE IN LICENSE",
@@ -9,7 +9,7 @@
   "type": "module",
   "main": "electron/main.cjs",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
@@ -38,7 +38,7 @@
     "appId": "org.ck3continuum.prototype",
     "asar": true,
     "directories": {
-      "output": "release-0.4.0"
+      "output": "release-0.5.0"
     },
     "files": [
       "dist/**/*",
@@ -64,6 +64,14 @@
       {
         "from": "LICENSE",
         "to": "CONTINUUM-LICENSE.txt"
+      },
+      {
+        "from": "reference-saves",
+        "to": "reference-saves",
+        "filter": [
+          "*.ck3",
+          "!DonorSave*"
+        ]
       },
       {
         "from": "images/ck3.ico",

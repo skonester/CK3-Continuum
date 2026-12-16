@@ -57,19 +57,20 @@ try {
   const page = context.pages()[0] || await context.waitForEvent('page', { timeout: 15_000 });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await expect(page.getByRole('heading', { name: 'Your legacy, continued.' })).toBeVisible();
-  await expect(page.locator('.sidebar-footer')).toContainText(`v${pkg.version}`);
-  await expect(page.getByTestId('open-source')).toBeEnabled();
-  await expect(page.getByTestId('open-reference')).toBeEnabled();
+  await expect(page.getByRole('heading', { name: 'Bring an old campaign to CK3 1.21' })).toBeVisible();
+  await expect(page.getByTestId('about')).toContainText(`v${pkg.version}`);
+  await expect(page.getByTestId('browse')).toBeEnabled();
   expect(page.url()).toContain('app.asar');
   const isolation = await page.evaluate(() => ({
     node: typeof window.require, process: typeof window.process,
-    bridge: typeof window.continuum?.openSave
+    bridge: typeof window.continuum?.convert
   }));
   expect(isolation).toEqual({ node: 'undefined', process: 'undefined', bridge: 'function' });
-  const reply = await page.evaluate(() => window.continuum.openSave('invalid'));
+  const reply = await page.evaluate(() => window.continuum.inspect('C:/not-given.ck3'));
   expect(reply.ok).toBe(false);
-  expect(reply.error).toContain('Invalid save slot');
+  expect(reply.error).toContain('Choose the save again');
+  const references = await page.evaluate(() => window.continuum.bundledReferences());
+  expect(references.value).toEqual(['1.19.0.6', '1.21']);
   expect(errors).toEqual([]);
   await writeFile(path.join(out, 'portable-verification.json'), JSON.stringify({
     passed: true, version: pkg.version, artifact: artifactName, isolatedExecutable: true,

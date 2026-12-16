@@ -28,7 +28,7 @@ Jomini validates grammar and CRC; a separate byte-span traversal selects exact p
 
 ## Compatibility and portrait migration
 
-`lintSave(input, expectedGamestateSha256)` runs a read-only scoped audit and rejects stale inspection hashes. It returns error/warning counts, bounded examples, checked areas, and explicit skipped checks. The app exposes it through **Check campaign** in an isolated, cancellable utility process. Inspection report export retains the last campaign audit.
+`lintSave(input, expectedGamestateSha256)` runs a read-only scoped audit and rejects stale inspection hashes. It returns error/warning counts, bounded examples, checked areas, and explicit skipped checks. The app exposes it through **Save details and troubleshooting** in an isolated, cancellable utility process. Inspection report export retains the last campaign audit.
 
 Each conversion returns `compatibilityBefore` and `compatibilityAfter`; a newly introduced error identified by these checks stops conversion before output creation. Existing issues remain visible. `contentMigration` and `portraitMigration` describe automatic vanilla successor/DNA work and reasons it was deferred. Writer controls apply neither migration.
 

@@ -77,7 +77,7 @@ jobs:
           body: |
             Download the Windows x64 portable .exe below and run it directly. No installation, Node.js, Rust, or separate resource folder is required.
 
-            Converting to CK3 1.21 also needs CK3 1.21 installed and a fresh 1.21 save as the reference. Keep a copy of your original save.
+            Converting to CK3 1.21 also needs CK3 1.21 installed. Keep a copy of your original save.
 
             Licensed under the PolyForm Noncommercial License 1.0.0 (https://polyformproject.org/licenses/noncommercial/1.0.0); see LICENSE. Includes work based on ck3-save-updater, copyright (c) 2026 Dustin Darcy.
 
