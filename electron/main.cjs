@@ -4,7 +4,8 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { buildReport, writeReport } = require('./report.cjs');
-const { reportFor, commitCandidate, supportedSourceVersion, targetVersion } = require('./conversion.cjs');
+const { reportFor, commitCandidate, supportedSourceVersion, supportedReference, targetVersion, PREPARE, REPAIR } = require('./conversion.cjs');
+const { inspectFolder, findGame, savedFolder, saveFolder } = require('./game.cjs');
 
 const smoke = !app.isPackaged && process.env.CK3_SMOKE === '1';
 if (smoke) {
@@ -18,8 +19,9 @@ const pageUrl = devUrl || pathToFileURL(path.join(__dirname, '../dist/index.html
 let window;
 let busy = false;
 let job = null;
-const saves = { source: null, reference: null };
-const sourcePaths = { source: null, reference: null };
+const saves = { source: null, reference: null, witness: null };
+const sourcePaths = { source: null, reference: null, witness: null };
+const openTitles = { source: 'Open your campaign save', reference: 'Open a reference save', witness: 'Open your last 1.20 save' };
 
 function trusted(event) {
   return window && event.sender === window.webContents &&
@@ -32,11 +34,12 @@ function handle(channel, fn) {
     catch (error) { return { ok: false, error: error.message || String(error), cancelled: error.code === 'CANCELLED' }; }
   });
 }
+const meta = (slot, key) => saves[slot]?.inspection.metadata.find(f => f.key === key)?.value;
 function runNative(request) {
   return new Promise((resolve, reject) => {
     const nativePath = app.isPackaged ? path.join(process.resourcesPath, 'native/index.cjs') : path.join(__dirname, '../native/index.cjs');
     const child = utilityProcess.fork(path.join(__dirname, 'inspect-worker.cjs'), [], {
-      serviceName: request.operation === 'convert' ? 'CK3 test conversion' : 'CK3 save inspector', stdio: 'pipe'
+      serviceName: ['convert', 'update'].includes(request.operation) ? 'CK3 test conversion' : 'CK3 save inspector', stdio: 'pipe'
     });
     let settled = false;
     const finish = (error, result) => {
@@ -58,12 +61,12 @@ function runNative(request) {
   });
 }
 handle('save:open', async (slot) => {
-  if (slot !== 'source' && slot !== 'reference') throw new Error('Invalid save slot.');
+  if (!Object.hasOwn(openTitles, slot)) throw new Error('Invalid save slot.');
   if (busy) throw new Error('Wait for the current operation to finish.');
   busy = true;
   try {
     const selected = await dialog.showOpenDialog(window, {
-      title: slot === 'source' ? 'Open your campaign save' : 'Open a reference save',
+      title: openTitles[slot],
       properties: ['openFile'], filters: [{ name: 'Crusader Kings III saves', extensions: ['ck3'] }]
     });
     if (selected.canceled || !selected.filePaths.length) return null;
@@ -89,19 +92,42 @@ handle('save:lint', async () => {
     return report;
   } finally { busy = false; }
 });
+const gameSetting = () => path.join(app.getPath('userData'), 'game-folder.json');
+const locateGame = async () => findGame(await savedFolder(gameSetting()));
+const gameStatus = (game) => ({ version: game?.version || null, supported: Boolean(game?.supported) });
+handle('game:status', async () => gameStatus(await locateGame()));
+handle('game:choose', async () => {
+  const selected = await dialog.showOpenDialog(window, { title: 'Choose your Crusader Kings III folder', properties: ['openDirectory'] });
+  if (selected.canceled || !selected.filePaths.length) return null;
+  const game = await inspectFolder(selected.filePaths[0]);
+  if (!game) throw new Error('That is not a Crusader Kings III folder. Choose the folder that contains "game" and "launcher".');
+  if (!game.supported) throw new Error(`That folder has CK3 ${game.version || 'of an unknown version'}. Version 1.21 is needed.`);
+  await saveFolder(gameSetting(), game.folder);
+  return gameStatus(game);
+});
 handle('save:convert', async (mode) => {
   if (busy) throw new Error('Wait for the current operation to finish.');
   if (!saves.source || !sourcePaths.source) throw new Error('Inspect a campaign first.');
-  if (!['roundtrip', 'experimental-1.16.1-to-1.19.0.6', 'experimental-random-regions-1.16.1-to-1.19.0.6', 'experimental-1.19.0.6-to-1.20.0.3'].includes(mode)) throw new Error('Unknown conversion profile.');
+  if (!['roundtrip', 'experimental-1.16.1-to-1.19.0.6', 'experimental-random-regions-1.16.1-to-1.19.0.6', 'experimental-1.19.0.6-to-1.20.0.3', PREPARE, REPAIR].includes(mode)) throw new Error('Unknown conversion profile.');
   const target = targetVersion(mode);
-  if (mode !== 'roundtrip' && !supportedSourceVersion(saves.source.inspection.metadata.find(f => f.key === 'version')?.value, mode)) {
-    throw new Error(mode === 'experimental-1.19.0.6-to-1.20.0.3'
+  if (mode !== 'roundtrip' && !supportedSourceVersion(meta('source', 'version'), mode)) {
+    throw new Error(mode === PREPARE ? 'The 1.21 preparation profile requires a 1.20 source save.'
+      : mode === REPAIR ? 'The 1.21 repair profile requires a save that CK3 1.21 has already converted.'
+      : mode === 'experimental-1.19.0.6-to-1.20.0.3'
       ? 'The 1.20 migration profile requires a 1.19.0.6 source save.'
       : 'The experimental migration profile requires a 1.16.1 to 1.18.x source save. Use writer control for other supported text saves.');
   }
-  if (['experimental-random-regions-1.16.1-to-1.19.0.6', 'experimental-1.19.0.6-to-1.20.0.3'].includes(mode) && (!sourcePaths.reference || saves.reference?.inspection.metadata.find(f => f.key === 'version')?.value !== target)) {
+  if (!['roundtrip', 'experimental-1.16.1-to-1.19.0.6'].includes(mode) && !supportedReference(meta('reference', 'version'), mode)) {
     throw new Error(`Open a ${target} reference save for this migration profile.`);
   }
+  if (mode === REPAIR) {
+    if (!/^1\.20(\.|$)/.test(meta('witness', 'version') || '')) throw new Error('Open the 1.20 save this campaign was converted from.');
+    if (meta('witness', 'meta_date') !== meta('source', 'meta_date')) throw new Error('The 1.20 save and the 1.21 save must have the same in-game date. Load the prepared save in 1.21 and save before unpausing.');
+  }
+  const update = mode === PREPARE || mode === REPAIR;
+  const game = update ? await locateGame() : null;
+  if (update && !game?.supported) throw new Error('This step reads the game rules from your installed CK3 1.21. Choose the CK3 folder first.');
+  if (busy) throw new Error('Wait for the current operation to finish.');
   busy = true;
   let staging;
   let parent;
@@ -109,7 +135,7 @@ handle('save:convert', async (mode) => {
     const stem = path.basename(saves.source.name, '.ck3');
     const selected = await dialog.showSaveDialog(window, {
       title: mode === 'roundtrip' ? 'Create writer-control save' : `Create experimental CK3 ${target} test save`,
-      defaultPath: stem + (mode === 'roundtrip' ? '_writer_control_v' + app.getVersion() + '.ck3' : `_${target}_test_v` + app.getVersion() + '.ck3'),
+      defaultPath: stem + (mode === PREPARE ? '_prepared_for_1.21.ck3' : mode === REPAIR ? '_repaired_1.21.ck3' : mode === 'roundtrip' ? '_writer_control_v' + app.getVersion() + '.ck3' : `_${target}_test_v` + app.getVersion() + '.ck3'),
       filters: [{ name: 'Crusader Kings III test save', extensions: ['ck3'] }]
     });
     if (selected.canceled || !selected.filePath) return null;
@@ -123,8 +149,9 @@ handle('save:convert', async (mode) => {
     staging = await fs.mkdtemp(path.join(parent, '.continuum-convert-'));
     const outputPath = path.join(staging, 'candidate.ck3');
     const result = await runNative({
-      operation: 'convert', filePath: sourcePaths.source, outputPath,
-      expected: saves.source.inspection.gamestateSha256, mode, referencePath: sourcePaths.reference
+      operation: update ? 'update' : 'convert', filePath: sourcePaths.source, outputPath,
+      expected: saves.source.inspection.gamestateSha256, mode, referencePath: sourcePaths.reference,
+      gameDir: game?.game, witnessPath: mode === REPAIR ? sourcePaths.witness : undefined
     });
     const report = reportFor(result, saves.source.name, path.basename(destination));
     return await commitCandidate(outputPath, destination, report);

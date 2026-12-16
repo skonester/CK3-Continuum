@@ -2,6 +2,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { version: writerVersion } = require('../package.json');
+const PREPARE = 'prepare-1.20-to-1.21';
+const REPAIR = 'repair-1.21';
 const WARNINGS = [
   'Experimental structural conversion only; CK3 load, simulation, and save/reload compatibility have not been established.',
   'World/map reconciliation is not implemented. Missing or changed provinces and title definitions remain unresolved.',
@@ -10,24 +12,39 @@ const WARNINGS = [
   'Mod dependencies, generated-world initialization, administrative/economic changes, and new managers are not reconciled.',
   'The target version label identifies this test candidate; it is not a compatibility certificate.'
 ];
+const UNWRITTEN = 'Some 1.20 buildings have no 1.21 equivalent, or are not allowed where they stood. The rules section of the report lists them.';
 // Mirrors supported_source_version in native/src/conversion.rs: 1.16.1 through 1.18.x.
 function supportedSourceVersion(version, mode) {
   if (mode === 'experimental-1.19.0.6-to-1.20.0.3') return version === '1.19.0.6';
+  if (mode === PREPARE) return /^1\.20(\.|$)/.test(version || '');
+  if (mode === REPAIR) return /^1\.21(\.|$)/.test(version || '');
   const m = /^1\.(\d+)(?:\.|$)/.exec(version || '');
   if (!m) return false;
   const minor = Number(m[1]);
   return minor >= 16 && minor <= 18;
 }
 function targetVersion(mode) {
+  if (mode === PREPARE || mode === REPAIR) return '1.21';
   return mode === 'experimental-1.19.0.6-to-1.20.0.3' ? '1.20.0.3' : '1.19.0.6';
+}
+// The 1.21 profiles accept any 1.21 patch; the others need their exact target.
+function supportedReference(version, mode) {
+  const target = targetVersion(mode);
+  return target === '1.21' ? /^1\.21(\.|$)/.test(version || '') : version === target;
 }
 function reportFor(result, sourceName, outputName) {
   const counts = {};
-  for (const change of result.changes) counts[change.rule] = (counts[change.rule] || 0) + 1;
+  for (const rule of result.rules || []) if (rule.edited) counts[rule.name] = rule.edited;
+  for (const change of result.changes || []) counts[change.rule] = (counts[change.rule] || 0) + 1;
   const report = {
     reportVersion: 1, writerVersion, kind: 'conversion-test-candidate', createdAt: new Date().toISOString(),
     sourceName, outputName, engineTested: false, compatibility: 'unverified',
-    warnings: result.profile === 'roundtrip'
+    warnings: result.profile === PREPARE ? [
+        'Not finished yet. Load this save in CK3 1.21, save immediately without unpausing, then open that new save here and repair it with this file as the 1.20 save.',
+        "Counties, baronies and titles that 1.21 moved or removed are left to CK3's own conversion, which can reassign some of them.",
+        UNWRITTEN
+      ] : result.profile === REPAIR ? ['Load, advance time, save, exit, and reload in CK3 before continuing this campaign.', UNWRITTEN]
+      : result.profile === 'roundtrip'
       ? ['No migration was applied. This writer-control copy still needs a CK3 load/save/reload test.']
       : result.profile === 'experimental-1.19.0.6-to-1.20.0.3' ? [
         'Experimental 1.20 schema migration; CK3 load, simulation, and save/reload testing is required.',
@@ -87,4 +104,4 @@ async function commitCandidate(stagedSave, destination, report) {
     outputSha256: report.outputSha256, warnings: report.warnings, engineTested: false,
     compatibilityAfter: report.compatibilityAfter, contentMigration: report.contentMigration, portraitMigration: report.portraitMigration };
 }
-module.exports = { reportFor, commitCandidate, supportedSourceVersion, targetVersion, WARNINGS };
+module.exports = { reportFor, commitCandidate, supportedSourceVersion, supportedReference, targetVersion, PREPARE, REPAIR, WARNINGS };

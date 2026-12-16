@@ -20,3 +20,4 @@
 .compatibility-card .compatibility-error summary{color:#e3a099}
 .compatibility-card li{overflow-wrap:anywhere}
 @media(max-width:1000px){.compatibility-heading{align-items:flex-start;flex-direction:column;gap:8px}}
+.witness-button{margin-bottom:16px}

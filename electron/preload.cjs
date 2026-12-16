@@ -5,5 +5,7 @@ contextBridge.exposeInMainWorld('continuum', {
   cancelInspection: () => ipcRenderer.invoke('save:cancel'),
   exportReport: () => ipcRenderer.invoke('report:export'),
   checkCompatibility: () => ipcRenderer.invoke('save:lint'),
+  gameStatus: () => ipcRenderer.invoke('game:status'),
+  chooseGame: () => ipcRenderer.invoke('game:choose'),
   convertSave: (mode) => ipcRenderer.invoke('save:convert', mode)
 });

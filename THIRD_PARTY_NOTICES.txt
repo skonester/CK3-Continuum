@@ -1,0 +1,27 @@
+Third-party notices
+
+CK3 Continuum is copyright (c) 2026 CK3 Continuum contributors and licensed under the PolyForm
+Noncommercial License 1.0.0 with the additional terms at the end of LICENSE. Releases up to 0.3.4 were
+published under GPL-3.0-or-later. Third-party components and game assets keep their own licenses.
+
+ck3-save-updater 0.6.202
+  Copyright (c) 2026 Dustin Darcy, https://github.com/djdarcy/ck3-save-updater
+  PolyForm Noncommercial License 1.0.0 with its GRANT-BACK.md; full text in
+  native/CK3-SAVE-UPDATER-LICENSE.txt.
+  The 1.21 conversion in native/src/conversion/update/ is a Rust port of its rules, and includes its
+  building successor and building cost tables. Portrait translation, removed-content successors and
+  compatibility checks in native/src/conversion/{portraits,content,compatibility}.rs and
+  scripts/build-compatibility-data.py are adapted from it.
+
+Jomini 0.35.0
+  Copyright Nick Babcock, https://github.com/rakaly/jomini
+  MIT; native/JOMINI-LICENSE.txt. Source in vendor/jomini/.
+
+base64 0.22.1
+  Copyright (c) 2015 Alice Maz. MIT; native/BASE64-LICENSE.txt.
+
+Electron, Svelte, Vite, napi-rs and other locked dependencies keep their own licenses. Exact versions are
+in package-lock.json and native/Cargo.lock. Packaged Electron includes its own license files.
+
+native/src/conversion/data/ holds gene, template and successor names and indices from CK3 definitions.
+The CK3 save in reference-saves/, its game data and images/ck3.ico are not covered by the project license.

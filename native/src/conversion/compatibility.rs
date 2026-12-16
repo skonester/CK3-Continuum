@@ -1,6 +1,6 @@
 //! Scoped compatibility checks inspired by ck3-save-updater's lint.py/idschema.py.
 //! Copyright (c) 2026 CK3 Continuum contributors; upstream copyright (c) 2026 Dustin.
-//! SPDX-License-Identifier: GPL-3.0-or-later
+//! SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 

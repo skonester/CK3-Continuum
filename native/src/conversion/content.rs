@@ -1,6 +1,6 @@
 //! Scoped R25 successor mappings adapted from ck3-save-updater, copyright (c) 2026 Dustin.
 //! Target existence/removal checks are reproduced in scripts/build-compatibility-data.py.
-//! SPDX-License-Identifier: GPL-3.0-or-later
+//! SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 use super::compatibility::{self as c, Audit};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,12 +1,14 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import type { InspectedSave, Slot, ConversionMode, ConversionSummary } from './types';
+  import type { InspectedSave, Slot, ConversionMode, ConversionSummary, GameStatus } from './types';
   import { version as appVersion } from '../package.json';
   import type { CompatibilityReport } from '../native/index';
 
   let tab: 'overview' | 'structure' | 'plan' = 'overview';
   let source: InspectedSave | null = null;
   let reference: InspectedSave | null = null;
+  let witness: InspectedSave | null = null;
+  let game: GameStatus | null = null;
   let busy: Slot | 'export' | 'convert' | 'lint' | null = null;
   let compatibility: CompatibilityReport | null = null;
   let compatibilityScope: 'source' | 'conversion' = 'source';
@@ -17,9 +19,26 @@
   let conversion: ConversionSummary | null = null;
   $: visibleCompatibility = compatibilityScope === 'conversion' && conversion?.compatibilityAfter ? conversion.compatibilityAfter : compatibility;
   $: upgradeProfile = conversionMode === 'experimental-1.19.0.6-to-1.20.0.3';
-  $: targetVersion = upgradeProfile ? '1.20.0.3' : '1.19.0.6';
-  $: referenceRequired = upgradeProfile || conversionMode === 'experimental-random-regions-1.16.1-to-1.19.0.6';
-  $: canConvert = !!source && !busy && desktop && (conversionMode === 'roundtrip' || sourceSupported) && (!referenceRequired || meta(reference, 'version') === targetVersion);
+  $: prepareProfile = conversionMode === 'prepare-1.20-to-1.21';
+  $: repairProfile = conversionMode === 'repair-1.21';
+  $: gameProfile = prepareProfile || repairProfile;
+  $: targetVersion = gameProfile ? '1.21' : upgradeProfile ? '1.20.0.3' : '1.19.0.6';
+  $: referenceRequired = gameProfile || upgradeProfile || conversionMode === 'experimental-random-regions-1.16.1-to-1.19.0.6';
+  $: referenceReady = gameProfile ? isVersion(meta(reference, 'version'), '1.21') : meta(reference, 'version') === targetVersion;
+  $: witnessReady = isVersion(meta(witness, 'version'), '1.20') && meta(witness, 'meta_date') === meta(source, 'meta_date');
+  $: canConvert = !!source && !busy && desktop && (conversionMode === 'roundtrip' || sourceSupported) && (!referenceRequired || referenceReady)
+    && (!gameProfile || !!game?.supported) && (!repairProfile || witnessReady);
+  $: if (gameProfile && desktop && !game) void checkGame();
+  async function checkGame() {
+    const reply = await window.continuum?.gameStatus();
+    if (reply?.ok) game = reply.value;
+  }
+  async function chooseGame() {
+    error = '';
+    const reply = await window.continuum?.chooseGame();
+    if (reply?.ok) game = reply.value || game;
+    else if (reply) error = reply.error;
+  }
   async function convertSave() {
     if (!window.continuum || !canConvert) return;
     busy = 'convert'; error = ''; notice = ''; conversion = null;
@@ -31,7 +50,9 @@
       } else if (reply.value) {
         conversion = reply.value;
         compatibilityScope = 'conversion';
-        notice = 'Test save created: ' + reply.value.outputName + '. Engine compatibility is still unverified.';
+        notice = reply.value.profile === 'prepare-1.20-to-1.21'
+          ? 'Prepared save created: ' + reply.value.outputName + '. Load it in CK3 1.21 and save before unpausing.'
+          : 'Test save created: ' + reply.value.outputName + '. Engine compatibility is still unverified.';
       }
     } catch { error = 'Conversion connection interrupted. Check the destination for any incomplete staging folder.'; }
     finally { busy = null; }
@@ -55,10 +76,11 @@
   const desktop = Boolean(window.continuum);
   const number = (n: number) => n.toLocaleString();
   const bytes = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+  const isVersion = (value: string, minor: string) => value === minor || value.startsWith(minor + '.');
   const meta = (save: InspectedSave | null, key: string) => save?.inspection.metadata.find(f => f.key === key)?.value || '—';
   $: version = meta(source, 'version');
   // Mirrors supported_source_version in native/src/conversion.rs: 1.16.1 through 1.18.x.
-  $: sourceSupported = upgradeProfile ? version === '1.19.0.6' : /^1\.(16|17|18)(?:\.|$)/.test(version);
+  $: sourceSupported = prepareProfile ? isVersion(version, '1.20') : repairProfile ? isVersion(version, '1.21') : upgradeProfile ? version === '1.19.0.6' : /^1\.(16|17|18)(?:\.|$)/.test(version);
   $: sourceSections = new Map(source?.inspection.sections.map(s => [s.key, s]) || []);
   $: referenceSections = new Map(reference?.inspection.sections.map(s => [s.key, s]) || []);
   $: sectionNames = [...new Set([...sourceSections.keys(), ...referenceSections.keys()])].sort();
@@ -77,9 +99,15 @@
       } else if (reply.value) {
         if (slot === 'source') {
           source = reply.value; conversion = null; compatibility = null; compatibilityScope = 'source';
-          if (meta(source, 'version') === '1.19.0.6' && conversionMode !== 'roundtrip') conversionMode = 'experimental-1.19.0.6-to-1.20.0.3';
-          else if (conversionMode === 'experimental-1.19.0.6-to-1.20.0.3') conversionMode = 'experimental-random-regions-1.16.1-to-1.19.0.6';
+          const opened = meta(source, 'version');
+          if (conversionMode !== 'roundtrip') {
+            if (isVersion(opened, '1.21')) conversionMode = 'repair-1.21';
+            else if (isVersion(opened, '1.20')) conversionMode = 'prepare-1.20-to-1.21';
+            else if (opened === '1.19.0.6') conversionMode = 'experimental-1.19.0.6-to-1.20.0.3';
+            else if (upgradeProfile || gameProfile) conversionMode = 'experimental-random-regions-1.16.1-to-1.19.0.6';
+          }
         }
+        else if (slot === 'witness') witness = reply.value;
         else reference = reply.value;
         notice = `${reply.value.name} inspected. Original save unchanged.`;
       }
@@ -132,7 +160,7 @@
       {#if error}<div class="message error" role="alert"><Icon name="info" /><div><strong>Operation could not be completed</strong><p>{error}</p><small>Your original saves have not been modified.</small></div><button class="icon-button" aria-label="Dismiss error" onclick={() => error = ''}><Icon name="x" size={16} /></button></div>{/if}
       <div class="sr-only" role="status" aria-live="polite">{busy ? 'Working. Reading and verifying save data.' : notice}</div>
       {#if notice}<div class="notice"><Icon name="check" size={15} />{notice}</div>{/if}
-      {#if busy && busy !== 'export'}<div class="progress-card"><span class="spinner"></span><div><strong>{busy === 'convert' ? 'Creating and verifying your test save…' : busy === 'lint' ? 'Checking campaign compatibility…' : 'Reading and verifying your ' + (busy === 'source' ? 'campaign' : 'reference') + '…'}</strong><span>Large saves can take longer. Your original remains unchanged.</span></div><button class="button subtle" onclick={cancel}>Cancel</button></div>{/if}
+      {#if busy && busy !== 'export'}<div class="progress-card"><span class="spinner"></span><div><strong>{busy === 'convert' ? 'Creating and verifying your test save…' : busy === 'lint' ? 'Checking campaign compatibility…' : 'Reading and verifying your ' + (busy === 'source' ? 'campaign' : busy === 'witness' ? '1.20 save' : 'reference') + '…'}</strong><span>Large saves can take longer. Your original remains unchanged.</span></div><button class="button subtle" onclick={cancel}>Cancel</button></div>{/if}
 
       {#if tab === 'overview'}
         <section class="campaign-panel" aria-label="Campaign save">
@@ -171,11 +199,13 @@
       {:else}
         <div class="plan-intro"><Icon name="shield" size={28} /><div><h2>Preserve the campaign. Prove the result.</h2><p>The goal is a playable continuation, including the world, family, culture, and history. A version-label edit alone cannot establish that.</p></div></div>
         <section class="card milestones">{#each milestones as item, index}<div class="milestone"><div class:completed={index === 0} class="milestone-number">{#if index === 0}<Icon name="check" size={18} />{:else}0{index + 1}{/if}</div><div><div class="milestone-title"><h3>{item.name}</h3><span class:available={index === 0} class="pill">{item.state}</span></div><p>{item.body}</p></div></div>{/each}</section>
-        <div class="details-grid"><section class="card"><h3>Known research areas</h3><ul class="research-list"><li>Province and title identity across changed maps</li><li>Trait indices, faith and rite schema</li><li>Generated cultures and administrative systems</li><li>Source mods and missing content definitions</li></ul><p class="muted">The profiles reflect research on 1.16 → 1.19 and 1.19 → 1.20 saves. These areas still need in-game validation for each campaign.</p></section><section class="card conversion-card">
+        <div class="details-grid"><section class="card"><h3>Known research areas</h3><ul class="research-list"><li>Province and title identity across changed maps</li><li>Trait indices, faith and rite schema</li><li>Generated cultures and administrative systems</li><li>Source mods and missing content definitions</li></ul><p class="muted">The profiles reflect research on 1.16 → 1.19, 1.19 → 1.20 and 1.20 → 1.21 saves. These areas still need in-game validation for each campaign.</p></section><section class="card conversion-card">
           <Icon name="route" size={25} /><h3>Create a test save</h3><span class="pill">EXPERIMENTAL · ENGINE UNVERIFIED</span>
           <p>Writes a separate .ck3 file and a conversion report. Your source stays untouched.</p>
           <label class="conversion-label" for="conversion-mode">Conversion profile</label>
           <select id="conversion-mode" bind:value={conversionMode} disabled={!!busy}>
+            <option value="prepare-1.20-to-1.21">1.20.x → 1.21 · step 1: prepare for the first load</option>
+            <option value="repair-1.21">1.21 · step 2: repair after the first load</option>
             <option value="experimental-1.19.0.6-to-1.20.0.3">1.19.0.6 → 1.20.0.3 · faith and rite migration</option>
             <option value="experimental-random-regions-1.16.1-to-1.19.0.6">1.16.1 – 1.18.x -> 1.19.0.6: random regional kingdoms</option>
             <option value="experimental-1.16.1-to-1.19.0.6">1.16.1 – 1.18.x → 1.19.0.6 · structural test</option>
@@ -183,6 +213,21 @@
           </select>
           {#if conversionMode === 'roundtrip'}
             <p>Rebuilds the supported container with identical gamestate bytes. Use this to isolate writer behavior from migration behavior.</p>
+          {:else if gameProfile}
+            {#if prepareProfile}
+              <p>CK3 1.21 converts 1.20 saves itself, but drops wonders, buildings, roads and some progress. This step writes them into the save first. The result is still a 1.20 save: load it in 1.21, save before unpausing, then open that save here for step 2.</p>
+              {#if source && !sourceSupported}<p class="conversion-warning">This step requires a 1.20 source save. Convert a 1.19.0.6 save to 1.20 first.</p>{/if}
+            {:else}
+              <p>Restores what the first 1.21 load dropped, such as holding levels, buildings and baronies, using the prepared 1.20 save from step 1.</p>
+              {#if source && !sourceSupported}<p class="conversion-warning">Open the save you made in CK3 1.21 as your campaign.</p>{/if}
+              {#if witness}<div class="reference-loaded"><Icon name="check" size={17} /><div><strong>{witness.name}</strong><span>Version {meta(witness, 'version')} · {meta(witness, 'meta_date')}</span></div></div>{/if}
+              <button class="button secondary full witness-button" data-testid="open-witness" disabled={!desktop || !!busy} onclick={() => openSave('witness')}><Icon name={witness ? 'folder' : 'plus'} size={16} />{witness ? 'Replace 1.20 save' : 'Add the 1.20 save from step 1'}</button>
+              {#if witness && source && !witnessReady}<p class="conversion-warning">This must be a 1.20 save with the same in-game date as your campaign ({meta(source, 'meta_date')}).</p>{/if}
+            {/if}
+            {#if !referenceReady}<p class="conversion-warning">Open a fresh 1.21 reference save from Overview.</p>{/if}
+            {#if game && !game.supported}<p class="conversion-warning">{game.version ? `CK3 ${game.version} was found, but this step needs CK3 1.21.` : 'CK3 was not found.'} It reads the 1.21 rules from your installed game.</p>{/if}
+            <button class="button secondary full witness-button" data-testid="choose-game" disabled={!desktop || !!busy} onclick={chooseGame}><Icon name="folder" size={16} />{game?.supported ? `CK3 ${game.version} found · change folder` : 'Choose the CK3 folder'}</button>
+            <p class="muted">Based on ck3-save-updater by Dustin Darcy.</p>
           {:else if upgradeProfile}
             <p>Moves faiths into the new schema, creates a rite for each campaign faith, and updates character, county, and state affiliations. Preserves campaign IDs and history. Requires a 1.20.0.3 reference with the same province IDs.</p>
             <p class="conversion-warning">Church politics and new managers need in-game testing. Old faiths remain independent, including faiths that 1.20 combines under one church.</p>
@@ -197,7 +242,7 @@
             <p>Renames religion/faith template fields, groups title display names, and updates the version label. Includes verified vanilla content mappings and, with a matching reference, portrait migration for known source layouts. Map, trait, mod, and system work remains.</p>
             {#if source && !sourceSupported}<p class="conversion-warning">This profile requires a 1.16.1 to 1.18.x source save.</p>{/if}
           {/if}
-          <button class="button primary full" data-testid="convert-save" disabled={!canConvert} onclick={convertSave}><Icon name="arrow" size={16} />{conversionMode === 'roundtrip' ? 'Create writer-control save' : 'Convert save'}</button>
+          <button class="button primary full" data-testid="convert-save" disabled={!canConvert} onclick={convertSave}><Icon name="arrow" size={16} />{conversionMode === 'roundtrip' ? 'Create writer-control save' : prepareProfile ? 'Prepare save for 1.21' : repairProfile ? 'Repair save' : 'Convert save'}</button>
           {#if !source}<p>Open a campaign from Overview to begin.</p>{/if}
         </section></div>
       {/if}
@@ -216,10 +261,11 @@
         <h3>{conversion.outputName}</h3><p>Report: {conversion.reportName} · {bytes(conversion.outputBytes)}</p>
         {#if conversion.contentMigration}<p>Removed content: {conversion.contentMigration.status} · {number(conversion.contentMigration.mapped)} mapped references · {number(conversion.contentMigration.duplicatesRemoved)} duplicate references removed.</p>{/if}
         {#if conversion.portraitMigration}<p>Portraits: {conversion.portraitMigration.status} · {number(conversion.portraitMigration.examined)} DNA records examined · {number(conversion.portraitMigration.changed)} rewritten. See the report for preservation and fallback details.</p>{/if}
-        <ul>{#each Object.entries(conversion.counts) as [rule, count]}<li>{rule}: {number(count)} changed spans</li>{/each}</ul>
-        <p>{conversion.profile === 'roundtrip' ? 'Gamestate bytes are unchanged.' : 'Unchanged byte ranges were verified; engine behavior still needs testing.'}</p>
-        <details><summary>Unresolved work and in-game test steps</summary><ul>{#each conversion.warnings as warning}<li>{warning}</li>{/each}</ul>
-        <p>First test the modern writer-control copy in CK3. Then load this candidate, inspect the player and world, advance one day and one month, save, exit, and reload. Keep separate logs and copies for each test.</p></details>
+        <ul>{#each Object.entries(conversion.counts) as [rule, count]}<li>{rule}: {number(count)} changes</li>{/each}</ul>
+        {#if conversion.profile.endsWith('-1.21')}<p>No new compatibility errors were introduced.</p>
+        {:else}<p>{conversion.profile === 'roundtrip' ? 'Gamestate bytes are unchanged.' : 'Unchanged byte ranges were verified; engine behavior still needs testing.'}</p>{/if}
+        <details open={conversion.profile.endsWith('-1.21')}><summary>Unresolved work and in-game test steps</summary><ul>{#each conversion.warnings as warning}<li>{warning}</li>{/each}</ul>
+        {#if !conversion.profile.endsWith('-1.21')}<p>First test the modern writer-control copy in CK3. Then load this candidate, inspect the player and world, advance one day and one month, save, exit, and reload. Keep separate logs and copies for each test.</p>{/if}</details>
       </section>{/if}
       <footer class="workspace-footer"><span><Icon name="shield" size={13} />Originals preserved. Test outputs are separate.</span><span>Unofficial community project</span></footer>
     </main>

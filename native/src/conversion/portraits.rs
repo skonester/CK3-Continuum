@@ -1,5 +1,5 @@
 //! Gene/template translation adapted from ck3-save-updater's dna.py (R19).
-//! Copyright (c) 2026 Dustin and CK3 Continuum contributors. GPL-3.0-or-later.
+//! Copyright (c) 2026 Dustin Darcy and CK3 Continuum contributors. PolyForm Noncommercial 1.0.0.
 //! A matching byte length is never used to infer the source layout.
 use super::compatibility::{self as c, Audit};
 use super::*;

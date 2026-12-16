@@ -11,7 +11,7 @@ function buildReport(saves, version) {
     capability: 'read-only-inspection',
     compatibility: 'not-validated-in-game',
     conversionPerformed: false,
-    targetResearchProfile: '1.19.0.6',
+    targetResearchProfile: '1.21',
     limitations: [
       'Section differences can reflect campaign history, DLC, or mods as well as version changes.',
       'Listed mods are recognized, but installed mod content and DLC definitions are not exhaustively resolved.',

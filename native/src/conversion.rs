@@ -18,6 +18,7 @@ const UPGRADE_PROFILE: &str = "experimental-1.19.0.6-to-1.20.0.3";
 mod compatibility;
 mod content;
 mod portraits;
+mod update;
 mod upgrade;
 #[path = "world.rs"]
 mod world;

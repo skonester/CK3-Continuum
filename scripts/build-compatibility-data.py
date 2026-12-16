@@ -2,7 +2,7 @@
 """Extract names/indices only from pinned game definitions; never export game scripts.
 
 Gene ordering and template extraction adapted from ck3-save-updater's dna.py,
-copyright (c) 2026 Dustin, GPL-3.0-or-later. See THIRD_PARTY_NOTICES.md.
+copyright (c) 2026 Dustin Darcy, PolyForm Noncommercial 1.0.0. See THIRD_PARTY_NOTICES.txt.
 Run: python scripts/build-compatibility-data.py --definitions-repo ../ck3-mod-base
 """
 import argparse
