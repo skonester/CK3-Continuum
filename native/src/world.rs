@@ -3,6 +3,8 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 type Index = BTreeMap<String, Entry>;
+/// Which barony each province belongs to. Saves don't record it.
+const PROVINCES: &str = include_str!("conversion/data/provinces.tsv");
 fn index(d: &[u8], list: Vec<Entry>) -> Result<Index> {
     let mut out = Index::new();
     for e in list {
@@ -40,6 +42,10 @@ fn db(d: &[u8], path: &str) -> Result<Index> {
         return Err(fail(format!("duplicate database record at {path}")));
     }
     Ok(out)
+}
+/// CK3 1.20 lists some of the dead twice.
+fn people(d: &[u8], path: &str) -> Result<Index> {
+    index(d, children(d, &at(d, path)?)?)
 }
 fn val(d: &[u8], f: &Index, k: &str) -> Result<String> {
     Ok(scalar(d, node(f, k)?)?.into())
@@ -125,10 +131,11 @@ fn identity_map(
     for (id, e) in &a {
         if e.block {
             let f = fields(old, e)?;
-            if let Some(k) = opt(old, &f, old_key)
-                && by_name.insert(k, id.clone()).is_some()
+            if let Some(k) = opt(old, &f, old_key).or_else(|| opt(old, &f, new_key))
+                // One created during play shares its parent's identity. The original's tag is the key.
+                && (!by_name.contains_key(&k) || opt(old, &f, "tag").as_ref() == Some(&k))
             {
-                return Err(fail("duplicate stable identity in source"));
+                by_name.insert(k, id.clone());
             }
         }
     }
@@ -192,10 +199,161 @@ struct Ruler {
     contracts: Vec<String>,
 }
 
-pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
+/// Whether a save has the faith and rite system that came with 1.20.
+fn has_rites(d: &[u8]) -> Result<bool> {
+    Ok(scalar(d, &at(d, "meta_data/version")?)?.starts_with("1.20"))
+}
+pub(super) fn expect_reference(reference: &[u8]) -> Result<()> {
     if scalar(reference, &at(reference, "meta_data/version")?)? != "1.19.0.6" {
         return Err(fail("world reference must be version 1.19.0.6"));
     }
+    Ok(())
+}
+/// Missing land is given back to 1.19.0.6 saves and to any 1.20 one.
+pub(super) fn expect_restorable(old: &[u8], reference: &[u8]) -> Result<()> {
+    if !has_rites(old)? {
+        return expect_reference(old).and_then(|()| expect_reference(reference));
+    }
+    if scalar(reference, &at(reference, "meta_data/version")?)? != "1.20.0.3" {
+        return Err(fail("world reference must be version 1.20.0.3"));
+    }
+    Ok(())
+}
+/// The campaign's rite for each of the reference's: the same one, or else the most followed of its
+/// faith, or else of its religion. A campaign from before 1.20 doesn't have every rite.
+fn rites(old: &[u8], reference: &[u8]) -> Result<BTreeMap<String, String>> {
+    struct Rite {
+        names: [Option<String>; 2],
+        faith: Option<String>,
+        religion: Option<String>,
+    }
+    let read = |d: &[u8]| -> Result<BTreeMap<String, Rite>> {
+        let religions = db(d, "religion/religions")?;
+        let faiths = db(d, "faiths/database")?;
+        let kind = |list: &Index, id: Option<String>, k: &str| -> Option<(String, Index)> {
+            let f = fields(d, list.get(&id?).filter(|e| e.block)?).ok()?;
+            Some((opt(d, &f, k)?, f))
+        };
+        let mut out = BTreeMap::new();
+        for (id, e) in db(d, "rites/database")?.iter().filter(|(_, e)| e.block) {
+            let f = fields(d, e)?;
+            let tag = match f.get("data").filter(|e| e.block) {
+                Some(data) => opt(d, &fields(d, data)?, "tag"),
+                None => opt(d, &f, "tag"),
+            };
+            let faith = kind(&faiths, opt(d, &f, "faith"), "faith_type");
+            let religion = faith
+                .as_ref()
+                .and_then(|(_, f)| kind(&religions, opt(d, f, "religion"), "religion_type"));
+            out.insert(
+                id.clone(),
+                Rite {
+                    names: [opt(d, &f, "rite_type"), tag],
+                    faith: faith.map(|f| f.0),
+                    religion: religion.map(|r| r.0),
+                },
+            );
+        }
+        Ok(out)
+    };
+    let (ours, theirs) = (read(old)?, read(reference)?);
+    let mut followed: BTreeMap<String, u32> = BTreeMap::new();
+    for e in db(old, "county_manager/counties")?.values() {
+        if let Some(id) = opt(old, &fields(old, e)?, "rite") {
+            *followed.entry(id).or_default() += 1;
+        }
+    }
+    let mut map = BTreeMap::new();
+    for (id, wanted) in &theirs {
+        let best = |same: &dyn Fn(&Rite) -> bool| {
+            ours.iter()
+                .filter(|(_, rite)| same(rite))
+                .max_by_key(|(id, _)| (followed.get(*id).copied().unwrap_or(0), *id))
+                .map(|(id, _)| id.clone())
+        };
+        let shared = |a: &Option<String>, b: &Option<String>| a.is_some() && a == b;
+        let found = best(&|r| shared(&r.names[0], &wanted.names[0]))
+            .or_else(|| best(&|r| shared(&r.names[1], &wanted.names[1])))
+            .or_else(|| best(&|r| shared(&r.faith, &wanted.faith)))
+            .or_else(|| best(&|r| shared(&r.religion, &wanted.religion)));
+        if let Some(found) = found {
+            map.insert(id.clone(), found);
+        }
+    }
+    Ok(map)
+}
+/// Names from the cultures closest to one the reference has nobody of.
+fn related_names<'a>(
+    reference: &[u8],
+    cultures: &Index,
+    pools: &'a BTreeMap<(String, bool), BTreeSet<String>>,
+    culture: &str,
+    female: bool,
+) -> Result<Vec<&'a String>> {
+    let own = fields(reference, node(cultures, culture)?)?;
+    for shared in ["name_list", "language", "heritage"] {
+        let Some(wanted) = opt(reference, &own, shared) else {
+            continue;
+        };
+        let mut names = BTreeSet::new();
+        for ((id, sex), pool) in pools {
+            if *sex == female
+                && let Some(e) = cultures.get(id)
+                && opt(reference, &fields(reference, e)?, shared).as_ref() == Some(&wanted)
+            {
+                names.extend(pool);
+            }
+        }
+        if !names.is_empty() {
+            return Ok(names.into_iter().collect());
+        }
+    }
+    Err(fail(format!(
+        "no reference name pool for culture {culture} female={female}"
+    )))
+}
+/// Unheld kingdoms with none of their land on this campaign's map. A map mod leaves them behind.
+fn empty_kingdoms(
+    old: &[u8],
+    titles: &Index,
+    held_land: &Index,
+    reference_parent: &BTreeMap<String, String>,
+) -> Result<BTreeSet<String>> {
+    let mut parent = BTreeMap::new();
+    let mut kingdoms = BTreeSet::new();
+    let mut land = Vec::new();
+    for (id, e) in titles.iter().filter(|(_, e)| e.block) {
+        let f = fields(old, e)?;
+        if let Some(p) = opt(old, &f, "de_jure_liege") {
+            parent.insert(id.clone(), p);
+        }
+        let Some(k) = opt(old, &f, "key") else {
+            continue;
+        };
+        if k.starts_with("k_") && opt(old, &f, "holder").is_none() {
+            kingdoms.insert(id.clone());
+        } else if held_land.contains_key(&k) {
+            land.push(id.clone());
+        }
+    }
+    for tree in [&parent, reference_parent] {
+        for county in &land {
+            let (mut title, mut seen) = (county, BTreeSet::new());
+            while let Some(p) = tree.get(title) {
+                if !seen.insert(p) {
+                    break;
+                }
+                kingdoms.remove(p);
+                title = p;
+            }
+        }
+    }
+    Ok(kingdoms)
+}
+/// Gives the land the reference has and the campaign lacks to new rulers. For a 1.16 to 1.18 save that is
+/// what 1.19 added. With `restore`, the save is a 1.19 or 1.20 one whose mods left land off the map: CK3 would give
+/// that land to whoever is nearest, or all of it to the holder of the first county in the save.
+pub(super) fn plan_world(old: &[u8], reference: &[u8], restore: bool) -> Result<Vec<Patch>> {
     let date = scalar(old, &at(old, "date")?)?.to_owned();
     let year: i32 = date.split('.').next().unwrap_or("").parse().map_err(fail)?;
     if year < 100 {
@@ -210,8 +368,13 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         "culture_template",
         "culture_template",
     )?;
-    let (faith_map, new_faiths) =
-        identity_map(old, reference, "religion/faiths", "template", "faith_type")?;
+    let modern = has_rites(old)?;
+    let belief = if modern { "rite" } else { "faith" };
+    let (faith_map, new_faiths) = if modern {
+        (rites(old, reference)?, BTreeSet::new())
+    } else {
+        identity_map(old, reference, "religion/faiths", "template", "faith_type")?
+    };
     let (religion_map, new_religions) = identity_map(
         old,
         reference,
@@ -227,7 +390,11 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         "holy_site_type",
     )?;
     let rc = db(reference, "culture_manager/cultures")?;
-    let rf = db(reference, "religion/faiths")?;
+    let rf = if modern {
+        Index::new()
+    } else {
+        db(reference, "religion/faiths")?
+    };
     let rr = db(reference, "religion/religions")?;
     let rh = db(reference, "religion/holy_sites")?;
     let mut text = String::new();
@@ -274,17 +441,19 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         "new-region-cultures",
     )?;
     // This is a target-definition-ordered lookup, not a list of all culture IDs.
-    replace(
-        &mut edits,
-        &at(old, "culture_manager/template_cultures")?,
-        remap_list(
-            reference,
-            &at(reference, "culture_manager/template_cultures")?,
-            &culture_map,
-        )?,
-        "culture-template-index",
-        "culture_manager/template_cultures".into(),
-    );
+    if !restore || !new_cultures.is_empty() {
+        replace(
+            &mut edits,
+            &at(old, "culture_manager/template_cultures")?,
+            remap_list(
+                reference,
+                &at(reference, "culture_manager/template_cultures")?,
+                &culture_map,
+            )?,
+            "culture-template-index",
+            "culture_manager/template_cultures".into(),
+        );
+    }
     let mut text = String::new();
     for id in &new_holy {
         text += &format!(
@@ -335,7 +504,7 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
     )?;
     let mut text = String::new();
     for (id, e) in &rr {
-        if !e.block {
+        if !e.block || modern {
             continue;
         }
         let f = fields(reference, e)?;
@@ -445,6 +614,10 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         title_fields.insert(dest, f);
     }
     let oc = db(old, "county_manager/counties")?;
+    let shared = oc.keys().filter(|k| geographic_counties.contains_key(*k));
+    if restore && shared.count() * 2 < oc.len() {
+        return Err(fail("this save is from a mod with a different map"));
+    }
     let counties = db(reference, "county_manager/counties")?;
     let mut parent = BTreeMap::new();
     for (id, f) in &title_fields {
@@ -452,9 +625,14 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             parent.insert(id.clone(), mapped(&title_map, &p)?);
         }
     }
+    let revived = if restore {
+        empty_kingdoms(old, &ot, &oc, &parent)?
+    } else {
+        BTreeSet::new()
+    };
     let mut char_keys = BTreeSet::new();
     for path in ["living", "dead_unprunable", "characters/dead_prunable"] {
-        char_keys.extend(db(old, path)?.into_keys());
+        char_keys.extend(people(old, path)?.into_keys());
     }
     if let Ok(e) = at(old, "deleted_characters") {
         char_keys.extend(ids(old, &e)?);
@@ -483,7 +661,7 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         }
         let f = fields(reference, node(&counties, k)?)?;
         let culture = val(reference, &f, "culture")?;
-        let faith = val(reference, &f, "faith")?;
+        let faith = val(reference, &f, belief)?;
         let mut ancestor = id.clone();
         let mut seen = BTreeSet::new();
         let mut kingdom = None;
@@ -493,7 +671,7 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             }
             ancestor = p.clone();
             if title_keys[p].starts_with("k_") {
-                if new_titles.contains(p) {
+                if new_titles.contains(p) || revived.contains(p) {
                     kingdom = Some(p.clone());
                 }
                 break;
@@ -519,10 +697,10 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         next_house += 1;
         next_dynasty += 1;
         text += &format!(
-            "\n{k}={{\n{}culture={}\nfaith={}\ncounty_control=100\ndevelopment_progress=0\n}}\n",
+            "\n{k}={{\n{}culture={}\n{belief}={}\ncounty_control=100\ndevelopment_progress=0\n}}\n",
             copy_fields(reference, node(&counties, k)?, &["development"])?,
             culture_map[&ruler.culture],
-            faith_map[&ruler.faith]
+            mapped(&faith_map, &ruler.faith)?
         );
         rulers.insert(id.clone(), ruler);
     }
@@ -533,8 +711,38 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         text,
         "new-region-counties",
     )?;
+    if rulers.is_empty() && restore {
+        return Ok(Vec::new());
+    }
     if rulers.is_empty() {
         return Err(fail("reference contains no missing counties to initialize"));
+    }
+    if restore {
+        for (k, cap) in &mut kingdom_capital {
+            let seat = opt(reference, &title_fields[k], "capital").and_then(|c| title_map.get(&c));
+            if let Some(seat) = seat
+                && rulers
+                    .get(seat)
+                    .is_some_and(|r| r.kingdom.as_ref() == Some(k))
+            {
+                *cap = seat.clone();
+            }
+        }
+    }
+    let reference_provinces = db(reference, "provinces")?;
+    let built: BTreeMap<&str, &str> = PROVINCES
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    let mut built_up = BTreeSet::new();
+    for (id, barony) in &built {
+        if let Some(e) = reference_provinces.get(*id)
+            && let Some(h) = fields(reference, e)?.get("holding")
+            && opt(reference, &fields(reference, h)?, "type").is_some()
+        {
+            built_up.insert(*barony);
+        }
     }
     let mut holders = BTreeMap::new();
     for (id, r) in &rulers {
@@ -548,6 +756,7 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
     // Existing county ownership is never used as a default for a new county.
     for id in &new_titles {
         if title_keys[id].starts_with("b_")
+            && (!restore || built_up.contains(title_keys[id].as_str()))
             && let Some(c) = parent.get(id)
             && let Some(r) = rulers.get_mut(c)
         {
@@ -555,7 +764,10 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             r.domain.push(id.clone());
         }
     }
-    let mut next_contract = next_id(db(old, "vassal_contracts/database")?.keys())?;
+    let old_contracts = db(old, "vassal_contracts/database")?;
+    let mut next_contract = next_id(old_contracts.keys())?;
+    // How many terms a feudal contract has.
+    let terms = if modern { 12 } else { 11 };
     let mut contracts = String::new();
     let mut political_parent = BTreeMap::new();
     let county_ids = rulers.keys().cloned().collect::<Vec<_>>();
@@ -568,7 +780,7 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
                 let contract = next_contract.to_string();
                 next_contract += 1;
                 contracts += &format!(
-                    "\n{contract}={{ vassal={} liege={} date={date} liege_dynasty_date={date} levels={{ 11 0=2 1=2 }} contract_group=feudal_vassal }}\n",
+                    "\n{contract}={{ vassal={} liege={} date={date} liege_dynasty_date={date} levels={{ {terms} 0=2 1=2 }} contract_group=feudal_vassal }}\n",
                     r.id, king.id
                 );
                 political_parent.insert(c.clone(), k.clone());
@@ -584,7 +796,10 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         "new-region-vassal-contracts",
     )?;
     for id in &new_titles {
-        if title_keys[id].starts_with("b_") && holders.contains_key(id) {
+        if title_keys[id].starts_with("b_")
+            && (holders.contains_key(id)
+                || restore && parent.get(id).is_some_and(|c| rulers.contains_key(c)))
+        {
             political_parent.insert(id.clone(), parent[id].clone());
         }
     }
@@ -658,10 +873,55 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         new_title_text,
         "new-region-titles",
     )?;
+    if restore {
+        // The titles above the new land lost their seats with it.
+        for (id, f) in &title_fields {
+            if new_titles.contains(id) {
+                continue;
+            }
+            let e = node(&ot, id)?;
+            let known = fields(old, e)?;
+            let path = format!("landed_titles/landed_titles/{id}");
+            let seat = kingdom_capital.get(id).cloned().or_else(|| {
+                let seat = title_map.get(&opt(reference, f, "capital")?)?;
+                (rulers.contains_key(seat) && !known.contains_key("capital")).then(|| seat.clone())
+            });
+            let mut set = Vec::new();
+            if let Some(seat) = seat {
+                set.push(("capital", seat));
+            }
+            if let Some(h) = kingdom_capital.get(id).and(holders.get(id)) {
+                set.push(("holder", h.clone()));
+                set.push(("date", date.clone()));
+                set.push(("history", format!("{{ {date}={h} }}")));
+                set.push((
+                    "laws",
+                    "{ confederate_partition_succession_law male_preference_law }".into(),
+                ));
+            }
+            let mut missing = String::new();
+            for (k, v) in set {
+                match known.get(k) {
+                    Some(e) => replace(&mut edits, e, v, "restored-title", format!("{path}/{k}")),
+                    None => missing += &format!("\n{k}={v}"),
+                }
+            }
+            if !missing.is_empty() {
+                missing.push('\n');
+                edits.push(patch(
+                    e.end - 1,
+                    e.end - 1,
+                    missing.into_bytes(),
+                    "restored-title",
+                    path,
+                ));
+            }
+        }
+    }
     for (id, added) in extra_children {
         let path = format!("landed_titles/landed_titles/{id}");
-        let e = at(old, &path)?;
-        let f = fields(old, &e)?;
+        let e = node(&ot, &id)?;
+        let f = fields(old, e)?;
         if let Some(v) = f.get("de_jure_vassals") {
             let mut all = ids(old, v)?;
             all.extend(added);
@@ -673,26 +933,44 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
                 format!("{path}/de_jure_vassals"),
             );
         } else {
-            append(
-                &mut edits,
-                old,
-                &path,
-                format!("\nde_jure_vassals={}\n", list(added)),
+            edits.push(patch(
+                e.end - 1,
+                e.end - 1,
+                format!("\nde_jure_vassals={}\n", list(added)).into_bytes(),
                 "new-de-jure-children",
-            )?;
+                path,
+            ));
         }
     }
     let op = db(old, "provinces")?;
-    let rp = db(reference, "provinces")?;
+    let rp = reference_provinces;
     let original_regiments = db(old, "armies/regiments")?;
     let reference_regiments = db(reference, "armies/regiments")?;
     let mut next_regiment = next_id(original_regiments.keys())?;
     let mut regiment_text = String::new();
     let mut text = String::new();
     for (id, e) in &rp {
-        if op.contains_key(id) {
-            continue;
-        }
+        // Off-map land is still in the save as provinces with an empty holding.
+        let empty = match op.get(id) {
+            None => None,
+            Some(_) if !restore => continue,
+            Some(there) => {
+                let barony = built.get(id.as_str()).copied();
+                if !barony.is_some_and(|b| built_up.contains(b) && !old_keys.contains_key(b))
+                    || !there.block
+                {
+                    continue;
+                }
+                let known = fields(old, there)?;
+                let used = known
+                    .get("holding")
+                    .is_some_and(|h| fields(old, h).is_ok_and(|h| opt(old, &h, "type").is_some()));
+                if used {
+                    continue;
+                }
+                Some((there, known))
+            }
+        };
         let f = fields(reference, e)?;
         let mut body = copy_fields(reference, e, &["fort_level"])?;
         if let Some(h) = f.get("holding") {
@@ -744,7 +1022,28 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             }
             body += &format!("holding={{\n{holding}}}\n");
         }
-        text += &format!("\n{id}={{\n{body}}}\n");
+        let Some((there, known)) = empty else {
+            text += &format!("\n{id}={{\n{body}}}\n");
+            continue;
+        };
+        for k in ["holding", "fort_level"] {
+            if let Some(stale) = known.get(k) {
+                edits.push(patch(
+                    stale.key_start,
+                    stale.end,
+                    Vec::new(),
+                    "restored-province",
+                    format!("provinces/{id}/{k}"),
+                ));
+            }
+        }
+        edits.push(patch(
+            there.end - 1,
+            there.end - 1,
+            format!("\n{body}").into_bytes(),
+            "restored-province",
+            format!("provinces/{id}"),
+        ));
     }
     append(&mut edits, old, "provinces", text, "new-region-provinces")?;
     append(
@@ -756,7 +1055,7 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
     )?;
     let mut pools: BTreeMap<(String, bool), BTreeSet<String>> = BTreeMap::new();
     for path in ["living", "dead_unprunable", "characters/dead_prunable"] {
-        for (_, e) in db(reference, path)? {
+        for (_, e) in people(reference, path)? {
             if !e.block {
                 continue;
             }
@@ -802,16 +1101,10 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             return Err(fail("missing generated character ethnicity"));
         }
         let name_for = |female: bool, label: &str| -> Result<String> {
-            let values = pools
-                .get(&(r.culture.clone(), female))
-                .ok_or_else(|| {
-                    fail(format!(
-                        "no reference name pool for culture {} female={female}",
-                        r.culture
-                    ))
-                })?
-                .iter()
-                .collect::<Vec<_>>();
+            let values = match pools.get(&(r.culture.clone(), female)) {
+                Some(pool) => pool.iter().collect::<Vec<_>>(),
+                None => related_names(reference, &rc, &pools, &r.culture, female)?,
+            };
             Ok(quote(values[roll(&seed, label, values.len())]))
         };
         let name = name_for(false, &format!("{county}/ruler"))?;
@@ -861,9 +1154,9 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
                 .map(|n| (4 + roll(&seed, &format!("{county}/{role}/skill/{n}"), 9)).to_string())
                 .collect::<Vec<_>>();
             Ok(format!(
-                "culture={} faith={} ethnicity={} skill={} traits={}\n",
+                "culture={} {belief}={} ethnicity={} skill={} traits={}\n",
                 culture_map[&r.culture],
-                faith_map[&r.faith],
+                mapped(&faith_map, &r.faith)?,
                 ethnicity,
                 list(skills),
                 list(chosen)
@@ -928,12 +1221,12 @@ pub(super) fn plan_world(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
     )?;
     // Never permit imported political references to resolve to an old ruler.
     for (title, owner) in &holders {
-        if !new_titles.contains(title) || char_keys.contains(owner) {
+        if !(new_titles.contains(title) || revived.contains(title)) || char_keys.contains(owner) {
             return Err(fail("new-region owner leaked into the source campaign"));
         }
     }
     for (child, liege) in &political_parent {
-        if !new_titles.contains(child) || !new_titles.contains(liege) {
+        if !new_titles.contains(child) || !(new_titles.contains(liege) || revived.contains(liege)) {
             return Err(fail(
                 "new-region political liege leaked into the source campaign",
             ));

@@ -21,15 +21,31 @@ fn at(data: &[u8], root: &[Entry], path: &str) -> Result<Entry> {
     result.ok_or_else(|| fail("empty migration path"))
 }
 
-fn database(data: &[u8], root: &[Entry], path: &str) -> Result<BTreeMap<String, Entry>> {
-    let mut db = BTreeMap::new();
+fn database(
+    data: &[u8],
+    root: &[Entry],
+    path: &str,
+    problems: &Problems,
+) -> Result<BTreeMap<String, Entry>> {
+    let mut db: BTreeMap<String, Entry> = BTreeMap::new();
     for e in children(data, &at(data, root, path)?)? {
         let id = std::str::from_utf8(key(data, &e)).map_err(fail)?.to_owned();
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
             return Err(fail(format!("non-numeric database ID at {path}")));
         }
-        if db.insert(id, e).is_some() {
-            return Err(fail(format!("duplicate database ID at {path}")));
+        match db.get(&id) {
+            Some(known) => {
+                problems.add(
+                    "Two records share an ID, and one is ignored",
+                    format!("{path}/{id}"),
+                );
+                if !known.block && e.block {
+                    db.insert(id, e);
+                }
+            }
+            None => {
+                db.insert(id, e);
+            }
         }
     }
     Ok(db)
@@ -40,13 +56,18 @@ fn identities(
     db: &BTreeMap<String, Entry>,
     field: &[u8],
 ) -> Result<BTreeMap<String, String>> {
-    let mut result = BTreeMap::new();
+    let mut result: BTreeMap<String, String> = BTreeMap::new();
     for (id, e) in db.iter().filter(|(_, e)| e.block) {
         let fields = children(data, e)?;
         if let Some(value) = unique(data, &fields, field)? {
             let value = scalar(data, value)?;
-            if !value.is_empty() && result.insert(value.into(), id.clone()).is_some() {
-                return Err(fail(format!("duplicate stable identity: {value}")));
+            // A faith founded during play has the type of the one it left. The original's tag is its type.
+            let original = unique(data, &fields, b"tag")?
+                .map(|tag| scalar(data, tag))
+                .transpose()?
+                == Some(value);
+            if !value.is_empty() && (original || !result.contains_key(value)) {
+                result.insert(value.into(), id.clone());
             }
         }
     }
@@ -99,7 +120,7 @@ fn faith_data(
             name
         };
         if !names.insert(name.to_vec()) {
-            return Err(fail("duplicate faith data field"));
+            continue;
         }
         result.push_str(std::str::from_utf8(name).map_err(fail)?);
         result.push('=');
@@ -144,17 +165,19 @@ fn rename_affiliation(
     new_name: &[u8],
     path: &str,
     faith_ids: &BTreeSet<String>,
+    problems: &Problems,
     edits: &mut Vec<Patch>,
 ) -> Result<()> {
     if unique(data, fields, new_name)?.is_some() {
-        return Err(fail(format!(
-            "mixed legacy and target rite schema at {path}"
-        )));
+        return Err(fail(format!("{path} already has a rite")));
     }
     if let Some(e) = unique(data, fields, old_name)? {
         let id = scalar(data, e)?;
         if id != NONE && !faith_ids.contains(id) {
-            return Err(fail(format!("unresolved faith ID {id} at {path}")));
+            problems.add(
+                "Somebody or somewhere follows a faith the save doesn't have",
+                format!("faith {id} at {path}"),
+            );
         }
         edits.push(patch(
             e.key_start,
@@ -174,6 +197,7 @@ fn repair_domicile_owners(
     data: &[u8],
     root: &[Entry],
     titles: &BTreeMap<String, Entry>,
+    problems: &Problems,
     edits: &mut Vec<Patch>,
 ) -> Result<()> {
     let mut owners = BTreeMap::new();
@@ -181,8 +205,10 @@ fn repair_domicile_owners(
         let fields = children(data, title)?;
         if let Some(field) = unique(data, &fields, b"domicile")? {
             let id = scalar(data, field)?;
-            if id != NONE && owners.insert(id.to_owned(), title_id.clone()).is_some() {
-                return Err(fail(format!("multiple title owners for domicile {id}")));
+            if id != NONE && owners.contains_key(id) {
+                problems.add("Two titles own the same camp or estate", format!("{id}"));
+            } else if id != NONE {
+                owners.insert(id.to_owned(), title_id.clone());
             }
         }
     }
@@ -192,10 +218,10 @@ fn repair_domicile_owners(
         }
         return Ok(());
     }
-    let domiciles = database(data, root, "domiciles/database")?;
+    let domiciles = database(data, root, "domiciles/database", problems)?;
     for id in owners.keys() {
         if !domiciles.get(id).is_some_and(|e| e.block) {
-            return Err(fail(format!("title references missing domicile {id}")));
+            problems.add("A title owns a camp or estate the save doesn't have", id);
         }
     }
     for (id, domicile) in domiciles.iter().filter(|(_, e)| e.block) {
@@ -204,7 +230,7 @@ fn repair_domicile_owners(
         let current = scalar(data, owner)?;
         if let Some(title_id) = owners.get(id) {
             if current != NONE && current != title_id {
-                return Err(fail(format!("conflicting owner title for domicile {id}")));
+                problems.add("A camp or estate has two different owners", id);
             }
             if current == NONE {
                 edits.push(patch(
@@ -217,7 +243,8 @@ fn repair_domicile_owners(
             }
         } else {
             if current != NONE {
-                return Err(fail(format!("domicile {id} has no reciprocal title link")));
+                problems.add("A camp or estate's owner doesn't know about it", id);
+                continue;
             }
             // Keep the database slot as a tombstone. The unowned record has no
             // campaign title to restore; inventing an owner would transfer assets.
@@ -233,7 +260,11 @@ fn repair_domicile_owners(
     Ok(())
 }
 
-pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
+pub(super) fn plan_upgrade(
+    old: &[u8],
+    reference: &[u8],
+    problems: &Problems,
+) -> Result<Vec<Patch>> {
     let root = entries(old, 0, old.len())?;
     let rr = entries(reference, 0, reference.len())?;
     let meta = children(old, required(old, &root, b"meta_data")?)?;
@@ -251,38 +282,38 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
     {
         return Err(fail("1.20 reference must use save_game_version 17"));
     }
+    // Only sections that 1.20 introduced. 1.19 writes the other managers itself.
     for name in [
         "faiths",
         "rites",
         "organization_manager",
         "clerical_region_manager",
-        "house_relations",
-        "barter_missions",
-        "great_projects",
         "theocracy_lease_manager",
-        "title_and_vassal_change_manager",
-        "situation_participant_group_manager",
-        "situation_sub_region_manager",
     ] {
         if unique(old, &root, name.as_bytes())?.is_some() {
             return Err(fail(format!("mixed legacy and target schema: {name}")));
         }
     }
-    let provinces = database(old, &root, "provinces")?;
-    let reference_provinces = database(reference, &rr, "provinces")?;
+    let provinces = database(old, &root, "provinces", problems)?;
+    let reference_provinces = database(reference, &rr, "provinces", problems)?;
     if provinces.keys().ne(reference_provinces.keys()) {
-        return Err(fail(
-            "1.20 profile requires matching province IDs; map expansion needs a separate migration",
-        ));
+        problems.add(
+            "The save's map isn't the one 1.20 uses, so parts of it may be empty or wrong",
+            format!(
+                "{} provinces instead of {}",
+                provinces.len(),
+                reference_provinces.len()
+            ),
+        );
     }
-    let titles = database(old, &root, "landed_titles/landed_titles")?;
+    let titles = database(old, &root, "landed_titles/landed_titles", problems)?;
     let title_keys = identities(old, &titles, b"key")?;
-    let reference_titles = database(reference, &rr, "landed_titles/landed_titles")?;
+    let reference_titles = database(reference, &rr, "landed_titles/landed_titles", problems)?;
     let reference_title_keys = identities(reference, &reference_titles, b"key")?;
     let old_faith_block = at(old, &root, "religion/faiths")?;
-    let old_faiths = database(old, &root, "religion/faiths")?;
-    let target_faiths = database(reference, &rr, "faiths/database")?;
-    let target_rites = database(reference, &rr, "rites/database")?;
+    let old_faiths = database(old, &root, "religion/faiths", problems)?;
+    let target_faiths = database(reference, &rr, "faiths/database", problems)?;
+    let target_rites = database(reference, &rr, "rites/database", problems)?;
     let target_faith_types = identities(reference, &target_faiths, b"faith_type")?;
     let target_rite_types = identities(reference, &target_rites, b"rite_type")?;
     let faith_ids: BTreeSet<_> = old_faiths
@@ -290,8 +321,8 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         .filter(|(_, e)| e.block)
         .map(|(id, _)| id.clone())
         .collect();
-    identities(old, &old_faiths, b"faith_type")?;
-    let religions = database(old, &root, "religion/religions")?;
+    let original_faiths = identities(old, &old_faiths, b"faith_type")?;
+    let religions = database(old, &root, "religion/religions", problems)?;
     let religion_ids: BTreeSet<_> = religions
         .iter()
         .filter(|(_, e)| e.block)
@@ -322,34 +353,35 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         "relocate-faith-database",
         "religion/faiths".into(),
     ));
-    repair_domicile_owners(old, &root, &titles, &mut edits)?;
-    cleanup::plan(old, &root, &mut edits)?;
+    problems.attempt(
+        "Camps and estates were left as they were",
+        &mut edits,
+        |edits| repair_domicile_owners(old, &root, &titles, problems, edits),
+    );
+    cleanup::plan(old, &root, problems, &mut edits);
 
     let mut faith_text = String::from("\nfaiths={ database={\n");
     let mut rite_text = String::from("\nrites={ database={\n");
     let mut org_text = String::from("\norganization_manager={ database={\n");
     let mut site_faiths: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let holy_sites = database(old, &root, "religion/holy_sites")?;
+    let holy_sites = database(old, &root, "religion/holy_sites", problems)?;
     for (id, e) in &old_faiths {
         if !e.block {
             faith_text.push_str(&format!("{id}={}\n", scalar(old, e)?));
             continue;
         }
         let fields = children(old, e)?;
-        for name in [
-            b"main_rite".as_slice(),
-            b"organization",
-            b"tenets",
-            b"tenet",
-        ] {
-            if unique(old, &fields, name)?.is_some() {
-                return Err(fail("mixed legacy and target faith schema"));
-            }
-        }
-        let kind = scalar(old, required(old, &fields, b"faith_type")?)?;
+        let kind = unique(old, &fields, b"faith_type")?
+            .map(|e| scalar(old, e))
+            .transpose()?
+            .unwrap_or("");
+        let original = original_faiths.get(kind) == Some(id);
         let religion = scalar(old, required(old, &fields, b"religion")?)?;
         if !religion_ids.contains(religion) {
-            return Err(fail("unresolved source religion ID"));
+            problems.add(
+                "A faith belongs to a religion the save doesn't have",
+                format!("faith {id}"),
+            );
         }
         let target_faith = target_faith_types.get(kind).map(|id| &target_faiths[id]);
         let target_fields = target_faith
@@ -381,7 +413,7 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         // A historical faith that became a rite remains an independent custom
         // faith here, so campaign faith IDs and runtime references stay valid.
         faith_text.push_str(&format!("{id}={{\n"));
-        if target_faith.is_some() {
+        if target_faith.is_some() && original {
             faith_text.push_str(&format!("faith_type={}\n", quoted(kind)));
         }
         faith_text.push_str(&format!(
@@ -395,7 +427,8 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         }
         faith_text.push_str("}\n");
         rite_text.push_str(&format!("{id}={{\n"));
-        if let Some(kind) = unique(reference, &rite_fields, b"rite_type")? {
+        // CK3 leaves the type off a rite founded during play.
+        if original && let Some(kind) = unique(reference, &rite_fields, b"rite_type")? {
             rite_text.push_str(&field_text(reference, kind));
             rite_text.push('\n');
         }
@@ -406,22 +439,30 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         let head = if head_title == NONE {
             NONE
         } else {
-            let title = titles
-                .get(head_title)
-                .filter(|e| e.block)
-                .ok_or_else(|| fail("unresolved source religious-head title"))?;
-            let title_fields = children(old, title)?;
-            unique(old, &title_fields, b"holder")?
-                .map(|e| scalar(old, e))
-                .transpose()?
-                .unwrap_or(NONE)
+            match titles.get(head_title).filter(|e| e.block) {
+                Some(title) => unique(old, &children(old, title)?, b"holder")?
+                    .map(|e| scalar(old, e))
+                    .transpose()?
+                    .unwrap_or(NONE),
+                None => {
+                    problems.add(
+                        "A faith's head has a title the save doesn't have",
+                        format!("faith {id}, title {head_title}"),
+                    );
+                    NONE
+                }
+            }
         };
         rite_text.push_str(&format!("faith={id}\nfounder={NONE}\nhead_of_rite={head}\norigin_rite={NONE}\ndata={{\n{data}}}\nconvert=yes\nenabled=yes\noverride_name=yes\nsource=historical\n}}\n"));
         org_text.push_str(&format!("{id}={{ faith={id} }}\n"));
         if let Some(sites) = unique(old, &fields, b"holy_sites")? {
             for site in atom_list(old, sites)? {
                 if !holy_sites.get(&site).is_some_and(|e| e.block) {
-                    return Err(fail("unresolved source holy-site ID"));
+                    problems.add(
+                        "A faith lists a holy site the save doesn't have",
+                        format!("faith {id}, holy site {site}"),
+                    );
+                    continue;
                 }
                 site_faiths.entry(site).or_default().push(id.clone());
             }
@@ -432,25 +473,17 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
     org_text.push_str("} }\n");
 
     // Resolve target baronies by title key; their numeric IDs differ in the pair.
-    let target_sites = database(reference, &rr, "religion/holy_sites")?;
+    let target_sites = database(reference, &rr, "religion/holy_sites", problems)?;
     let target_site_types = identities(reference, &target_sites, b"holy_site_type")?;
     for (id, site) in holy_sites.iter().filter(|(_, e)| e.block) {
         let fields = children(old, site)?;
         let kind = unique(old, &fields, b"holy_site_type")?;
         let legacy = unique(old, &fields, b"holy_site_template")?;
-        if kind.is_some() && legacy.is_some() {
-            return Err(fail("mixed holy-site identity fields"));
-        }
         let identity = scalar(
             old,
             kind.or(legacy)
                 .ok_or_else(|| fail("missing holy-site identity"))?,
         )?;
-        for name in [b"barony".as_slice(), b"inventory", b"faiths"] {
-            if unique(old, &fields, name)?.is_some() {
-                return Err(fail("mixed legacy and target holy-site schema"));
-            }
-        }
         let target = target_site_types.get(identity);
         let campaign_barony = if let Some(target) = target {
             let tf = children(reference, &target_sites[target])?;
@@ -461,10 +494,16 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
                 .ok_or_else(|| fail("unresolved reference holy-site barony"))?;
             let tfields = children(reference, title)?;
             let title_key = scalar(reference, required(reference, &tfields, b"key")?)?;
-            title_keys
-                .get(title_key)
-                .ok_or_else(|| fail("holy-site barony missing from campaign"))?
-                .as_str()
+            title_keys.get(title_key).map_or_else(
+                || {
+                    problems.add(
+                        "A holy site has no location, because the save's map doesn't have that place",
+                        title_key,
+                    );
+                    NONE
+                },
+                String::as_str,
+            )
         } else {
             // Removed/mod sites keep their IDs, but no target location is guessed.
             NONE
@@ -474,10 +513,12 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             quoted(identity),
             site_faiths.get(id).map(|v| v.join(" ")).unwrap_or_default()
         );
-        for e in fields
-            .iter()
-            .filter(|e| !matches!(key(old, e), b"holy_site_type" | b"holy_site_template"))
-        {
+        for e in fields.iter().filter(|e| {
+            !matches!(
+                key(old, e),
+                b"holy_site_type" | b"holy_site_template" | b"barony" | b"inventory" | b"faiths"
+            )
+        }) {
             replacement.push_str(&field_text(old, e));
             replacement.push('\n');
         }
@@ -486,7 +527,7 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             site.start,
             site.end,
             replacement.into_bytes(),
-            if target.is_some() {
+            if campaign_barony != NONE {
                 "holy-site-schema"
             } else {
                 "unresolved-holy-site"
@@ -517,57 +558,61 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
                 continue;
             }
         }
-        for (id, character) in database(old, &root, path)?.iter().filter(|(_, e)| e.block) {
-            let fields = children(old, character)?;
-            rename_affiliation(
-                old,
-                &fields,
-                b"faith",
-                b"rite",
-                &format!("{path}/{id}"),
-                &faith_ids,
-                &mut edits,
-            )?;
-            // Secret religion still uses a faith handle in 1.20. The engine
-            // rejects secret_rite; preserve the source secret_faith field and ID.
-            if unique(old, &fields, b"secret_rite")?.is_some() {
-                return Err(fail(format!("invalid secret_rite field at {path}/{id}")));
-            }
-            if let Some(secret) = unique(old, &fields, b"secret_faith")? {
-                let faith_id = scalar(old, secret)?;
-                if faith_id != NONE && !faith_ids.contains(faith_id) {
-                    return Err(fail(format!(
-                        "unresolved secret faith ID {faith_id} at {path}/{id}"
-                    )));
+        for character in children(old, &at(old, &root, path)?)?
+            .iter()
+            .filter(|e| e.block)
+        {
+            let id = String::from_utf8_lossy(key(old, character));
+            let path = format!("{path}/{id}");
+            problems.attempt("Somebody's faith was left as it was", &mut edits, |edits| {
+                let fields = children(old, character)?;
+                // Secret religion still uses a faith handle in 1.20. The engine
+                // rejects secret_rite; preserve the source secret_faith field and ID.
+                if let Some(secret) = unique(old, &fields, b"secret_faith")? {
+                    let faith_id = scalar(old, secret)?;
+                    if faith_id != NONE && !faith_ids.contains(faith_id) {
+                        problems.add(
+                            "Somebody secretly follows a faith the save doesn't have",
+                            format!("faith {faith_id} at {path}"),
+                        );
+                    }
                 }
-            }
+                rename_affiliation(
+                    old, &fields, b"faith", b"rite", &path, &faith_ids, problems, edits,
+                )
+            });
         }
     }
     for county in children(old, &at(old, &root, "county_manager/counties")?)?
         .iter()
         .filter(|e| e.block)
     {
-        let name = String::from_utf8_lossy(key(old, county));
-        rename_affiliation(
-            old,
-            &children(old, county)?,
-            b"faith",
-            b"rite",
-            &format!("county_manager/counties/{name}"),
-            &faith_ids,
-            &mut edits,
-        )?;
+        let path = format!(
+            "county_manager/counties/{}",
+            String::from_utf8_lossy(key(old, county))
+        );
+        problems.attempt("A county's faith was left as it was", &mut edits, |edits| {
+            let fields = children(old, county)?;
+            rename_affiliation(
+                old, &fields, b"faith", b"rite", &path, &faith_ids, problems, edits,
+            )
+        });
     }
     for (id, title) in titles.iter().filter(|(_, e)| e.block) {
-        rename_affiliation(
-            old,
-            &children(old, title)?,
-            b"state_faith",
-            b"state_rite",
-            &format!("landed_titles/landed_titles/{id}"),
-            &faith_ids,
-            &mut edits,
-        )?;
+        let path = format!("landed_titles/landed_titles/{id}");
+        problems.attempt("A realm's faith was left as it was", &mut edits, |edits| {
+            let fields = children(old, title)?;
+            rename_affiliation(
+                old,
+                &fields,
+                b"state_faith",
+                b"state_rite",
+                &path,
+                &faith_ids,
+                problems,
+                edits,
+            )
+        });
     }
     // Keep trait indices and all XP arrays intact. Only stable-name aliases change.
     let lookup = at(old, &root, "traits_lookup")?;
@@ -589,10 +634,10 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
             "poet" => "lifestyle_poet",
             _ => name,
         };
+        // With a mod the save can have both names. The old one then stays, and 1.20 drops it.
         if !aliases.insert(new.to_owned()) {
-            return Err(fail("duplicate trait identity after alias migration"));
-        }
-        if new != name {
+            problems.add("A trait is in the save twice", new);
+        } else if new != name {
             if !target_lookup.contains(new) {
                 return Err(fail("target trait alias missing from reference"));
             }
@@ -616,12 +661,18 @@ pub(super) fn plan_upgrade(old: &[u8], reference: &[u8]) -> Result<Vec<Patch>> {
         "situation_sub_region_manager",
     ] {
         required(reference, &rr, name.as_bytes())?;
-        new_roots.push_str(&format!("{name}={{ database={{}} }}\n"));
+        // A save written by 1.19 has most of these, in the layout 1.20 uses. Keep
+        // the campaign's own. Saves converted from 1.16-1.18 may lack them.
+        if unique(old, &root, name.as_bytes())?.is_none() {
+            new_roots.push_str(&format!("{name}={{ database={{}} }}\n"));
+        }
     }
     required(reference, &rr, b"theocracy_lease_manager")?;
     required(reference, &rr, b"title_and_vassal_change_manager")?;
-    new_roots
-        .push_str("theocracy_lease_manager={}\ntitle_and_vassal_change_manager={ next_id=1 }\n");
+    new_roots.push_str("theocracy_lease_manager={}\n");
+    if unique(old, &root, b"title_and_vassal_change_manager")?.is_none() {
+        new_roots.push_str("title_and_vassal_change_manager={ next_id=1 }\n");
+    }
     edits.push(patch(
         old.len(),
         old.len(),

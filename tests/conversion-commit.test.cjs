@@ -8,7 +8,7 @@ test('conversion findings and migration notes remain scoped to their own report'
   const first=reportFor({profile,changes:[],contentMigration:{notes:['one campaign only']},compatibilityAfter:{errorCount:2}},'a.ck3','b.ck3');
   const second=reportFor({profile,changes:[]},'c.ck3','d.ck3');
   assert.ok(first.warnings.includes('one campaign only'));
-  assert.ok(first.warnings.some(w=>w.includes('2 pre-existing compatibility errors')));
+  assert.ok(first.warnings.some(w=>w.includes('2 compatibility errors remain')));
   assert.ok(!second.warnings.includes('one campaign only'));
   assert.ok(!second.warnings.some(w=>w.includes('pre-existing compatibility errors')));
 });
@@ -40,7 +40,7 @@ test('desktop profile guards keep legacy sources and the new 1.20 pair distinct'
   assert.equal(targetVersion(mode),'1.20.0.3');assert.equal(targetVersion('experimental-1.16.1-to-1.19.0.6'),'1.19.0.6');
   const report=reportFor({profile:mode,changes:[{rule:'unresolved-holy-site'},{rule:'domicile-owner-title'},{rule:'orphan-domicile-tombstone'}]},'barbara.ck3','test.ck3');
   assert.equal(report.engineTested,false);assert.equal(report.compatibility,'unverified');
-  assert.ok(report.warnings.some(w=>w.includes('1 holy sites have no target reference definition')));
+  assert.ok(report.warnings.some(w=>w.includes('1 holy sites are unknown to 1.20')));
   assert.ok(report.warnings.some(w=>w.includes('1 missing camp/estate owners were restored')));
   assert.ok(report.warnings.some(w=>w.includes('1 unowned camps/estates')&&w.includes('resources were removed')));
   const cleanup=reportFor({profile:mode,changes:[{rule:'contract-republic-default'},{rule:'accolade-owned-list-with-inactive'}]},'barbara.ck3','clean.ck3');

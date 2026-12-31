@@ -6,15 +6,20 @@ use napi::{Env, Result, Task, bindgen_prelude::AsyncTask};
 use napi_derive::napi;
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     fs::{self, OpenOptions},
     io::{Read, Write},
     time::Instant,
 };
 
 const LIMIT: usize = 512 * 1024 * 1024;
+/// Long campaigns need hundreds of thousands of edits. This only stops a runaway.
+const MAX_EDITS: usize = 2_000_000;
 const PROFILE: &str = "experimental-1.16.1-to-1.19.0.6";
 const WORLD_PROFILE: &str = "experimental-random-regions-1.16.1-to-1.19.0.6";
 const UPGRADE_PROFILE: &str = "experimental-1.19.0.6-to-1.20.0.3";
+/// A 1.19.0.6 or 1.20 save keeps its version, and gets back the land its mods left off the map.
+const LAND_PROFILE: &str = "restore-land";
 mod compatibility;
 mod content;
 mod portraits;
@@ -25,6 +30,44 @@ mod world;
 
 fn hash(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
+}
+
+/// What could not be carried over. A save that loads with something missing is worth more
+/// to a player than none, so these are reported and the conversion goes on.
+#[derive(Default)]
+struct Problems(RefCell<Vec<(String, u32, String)>>);
+impl Problems {
+    fn add(&self, what: &str, example: impl Into<String>) {
+        let mut list = self.0.borrow_mut();
+        if let Some(known) = list.iter_mut().find(|p| p.0 == what) {
+            known.1 += 1;
+        } else {
+            list.push((what.into(), 1, example.into()));
+        }
+    }
+    /// Runs one part of a conversion. If it fails, its edits are dropped and that part stays as it was.
+    fn attempt(
+        &self,
+        what: &str,
+        edits: &mut Vec<Patch>,
+        part: impl FnOnce(&mut Vec<Patch>) -> Result<()>,
+    ) {
+        let before = edits.len();
+        if let Err(error) = part(edits) {
+            edits.truncate(before);
+            self.add(what, error.reason.to_string());
+        }
+    }
+    fn list(self) -> Vec<String> {
+        self.0
+            .into_inner()
+            .into_iter()
+            .map(|(what, count, example)| match count {
+                1 => format!("{what} ({example})"),
+                _ => format!("{what} ({count} times, first: {example})"),
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -354,7 +397,7 @@ fn plan(data: &[u8], mode: &str) -> Result<Vec<Patch>> {
         }
     }
     edits.sort_by_key(|p| p.start);
-    if edits.len() > 250_000 {
+    if edits.len() > MAX_EDITS {
         return Err(fail("too many migration changes"));
     }
     Ok(edits)
@@ -516,6 +559,8 @@ pub struct ConversionResult {
     pub output_verified: bool,
     pub elapsed_ms: f64,
     pub changes: Vec<ConversionChange>,
+    /// What could not be carried over, for the player.
+    pub problems: Vec<String>,
     pub reference_sha256: Option<String>,
     pub compatibility_before: compatibility::CompatibilityReport,
     pub compatibility_after: compatibility::CompatibilityReport,
@@ -545,13 +590,17 @@ fn convert(
     if original_game_hash != expected {
         return Err(fail("source changed since inspection; inspect it again"));
     }
+    let problems = Problems::default();
     let before_audit = compatibility::audit(&game)?;
     let mut edits = if mode == UPGRADE_PROFILE {
+        Vec::new()
+    } else if mode == LAND_PROFILE {
         Vec::new()
     } else {
         plan(&game, if mode == WORLD_PROFILE { PROFILE } else { mode })?
     };
     let (reference_sha256, reference_game) = if mode == WORLD_PROFILE
+        || mode == LAND_PROFILE
         || mode == UPGRADE_PROFILE
         || (mode != "roundtrip" && reference.is_some())
     {
@@ -574,9 +623,25 @@ fn convert(
         let reference_hash = hash(&raw_reference);
         let (_, _, reference_game) = read_game(&raw_reference)?;
         edits.extend(if mode == UPGRADE_PROFILE {
-            upgrade::plan_upgrade(&game, &reference_game)?
-        } else if mode == WORLD_PROFILE {
-            world::plan_world(&game, &reference_game)?
+            upgrade::plan_upgrade(&game, &reference_game, &problems)?
+        } else if mode == WORLD_PROFILE || mode == LAND_PROFILE {
+            let restore = mode == LAND_PROFILE;
+            if restore {
+                world::expect_restorable(&game, &reference_game)?;
+            } else {
+                world::expect_reference(&reference_game)?;
+            }
+            world::plan_world(&game, &reference_game, restore).unwrap_or_else(|error| {
+                problems.add(
+                    if restore {
+                        "The land missing from this save's map could not be given rulers, so CK3 will give it to existing ones"
+                    } else {
+                        "The regions 1.19 added to the map could not be added"
+                    },
+                    error.reason.to_string(),
+                );
+                Vec::new()
+            })
         } else {
             let roots = entries(&reference_game, 0, reference_game.len())?;
             if compatibility::version(&reference_game, &roots)? != "1.19.0.6" {
@@ -587,14 +652,14 @@ fn convert(
             Vec::new()
         });
         edits.sort_by_key(|p| p.start);
-        if edits.len() > 250_000 {
+        if edits.len() > MAX_EDITS {
             return Err(fail("too many migration changes"));
         }
         (Some(reference_hash), Some(reference_game))
     } else {
         (None, None)
     };
-    let (content_migration, portrait_migration) = if mode == "roundtrip" {
+    let (content_migration, portrait_migration) = if mode == "roundtrip" || mode == LAND_PROFILE {
         (None, None)
     } else {
         let target = if mode == UPGRADE_PROFILE {
@@ -602,23 +667,29 @@ fn convert(
         } else {
             "1.19.0.6"
         };
-        (
-            Some(content::plan(
+        let (mut content, mut portraits) = (None, None);
+        problems.attempt("Renamed content was left as it was", &mut edits, |edits| {
+            content = Some(content::plan(
                 &game,
                 target,
                 reference_game.as_deref(),
-                &mut edits,
-            )?),
-            Some(portraits::plan(
+                edits,
+            )?);
+            Ok(())
+        });
+        problems.attempt("Faces were left as they were", &mut edits, |edits| {
+            portraits = Some(portraits::plan(
                 &game,
                 target,
                 reference_game.as_deref(),
-                &mut edits,
-            )?),
-        )
+                edits,
+            )?);
+            Ok(())
+        });
+        (content, portraits)
     };
     edits.sort_by_key(|p| p.start);
-    if edits.len() > 250_000 {
+    if edits.len() > MAX_EDITS {
         return Err(fail("too many migration changes"));
     }
     let next_game = apply(&game, &edits)?;
@@ -631,9 +702,10 @@ fn convert(
                 .copied()
                 .unwrap_or(0)
         {
-            return Err(fail(format!(
-                "conversion introduced a compatibility error ({code}): {path}"
-            )));
+            problems.add(
+                "The new save has a problem the old one didn't",
+                format!("{code}: {path}"),
+            );
         }
     }
     let metadata_edits: Vec<_> = edits
@@ -720,6 +792,7 @@ fn convert(
                 after_sha256: hash(&p.bytes),
             })
             .collect(),
+        problems: problems.list(),
         reference_sha256,
         compatibility_before: before_audit.report,
         compatibility_after: after_audit.report,

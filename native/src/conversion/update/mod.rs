@@ -14,7 +14,7 @@ mod realm;
 mod repair;
 mod text;
 
-use super::{LIMIT, Result, compatibility, container, fail, hash, read_game};
+use super::{LIMIT, Problems, Result, compatibility, container, fail, hash, read_game};
 use crate::inspect;
 use facts::province_facts;
 use host::{HostRules, read_script, rx, script_files, top_blocks};
@@ -57,6 +57,8 @@ pub struct UpdateResult {
     pub output_verified: bool,
     pub elapsed_ms: f64,
     pub rules: Vec<UpdateRule>,
+    /// What could not be carried over, for the player.
+    pub problems: Vec<String>,
     pub compatibility_before: compatibility::CompatibilityReport,
     pub compatibility_after: compatibility::CompatibilityReport,
 }
@@ -113,8 +115,20 @@ impl Run {
         rule: impl FnOnce(&State, &mut Report) -> Result<Option<State>>,
     ) -> Result<()> {
         let mut report = Report::default();
-        let next = rule(&self.state, &mut report)
-            .map_err(|e| fail(format!("{name} ({id}): {}", e.reason)))?;
+        // A rule this save is too unusual for is left out. CK3's own conversion decides instead.
+        let next = match rule(&self.state, &mut report) {
+            Ok(next) => next,
+            Err(error) => {
+                self.rules.push(UpdateRule {
+                    id: id.into(),
+                    name: name.into(),
+                    edited: 0,
+                    left: 1,
+                    notes: vec![format!("Skipped: {}", error.reason)],
+                });
+                return Ok(());
+            }
+        };
         if let Some(next) = next {
             self.state = next;
         }
@@ -347,13 +361,20 @@ fn update(task: &UpdateTask) -> Result<UpdateResult> {
         .get(..outer_end)
         .ok_or_else(|| fail("the update cut the save's metadata short"))?
         .to_vec();
+    let problems = Problems::default();
+    for rule in &rules {
+        if let Some(why) = rule.notes.first().and_then(|n| n.strip_prefix("Skipped: ")) {
+            problems.add(&format!("{} could not be updated", rule.name), why);
+        }
+    }
     let after = compatibility::audit(&next)?;
     for ((code, path), count) in &after.errors {
         let known = before.errors.get(&(code.clone(), path.clone()));
         if *count > known.copied().unwrap_or(0) {
-            return Err(fail(format!(
-                "the update introduced a compatibility error ({code}): {path}"
-            )));
+            problems.add(
+                "The new save has a problem the old one didn't",
+                format!("{code}: {path}"),
+            );
         }
     }
     let next_hash = hash(&next);
@@ -389,6 +410,7 @@ fn update(task: &UpdateTask) -> Result<UpdateResult> {
         output_verified: true,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         rules,
+        problems: problems.list(),
         compatibility_before: before.report,
         compatibility_after: after.report,
     })

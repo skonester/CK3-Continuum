@@ -8,6 +8,7 @@ The input is never changed. Stops when its standard input closes, so it never ou
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import traceback
@@ -21,6 +22,36 @@ from ck3_save_migrator.rule_types import RuleContext  # noqa: E402
 from ck3_save_migrator.savefile import read_save, write_save  # noqa: E402
 
 RULES = {"R54": "Titles 1.21 no longer has", "R50": "New duchies and counties", "R56": "County capitals"}
+
+
+UNTIDY = re.compile(rb"\n\d+=\{\n[a-z_]+=")
+TEXT = re.compile(rb'"(?:[^"\\]|\\.)*"')
+
+
+def tidy(g: bytes) -> bytes:
+    """Indents fields as CK3 does. The rules find them by their tabs, and our steps up to 1.20 write some without:
+    a title they can't see is added a second time. CK3's own saves are returned as they are."""
+    if not UNTIDY.search(g):
+        return g
+    lines = g.split(b"\n")
+    opened: list[tuple[int, bool]] = []             # each open block: the indent of its line, and whether we set it
+    for n, line in enumerate(lines):
+        bare = TEXT.sub(b"", line) if b'"' in line else line
+        indent, moved = len(line) - len(line.lstrip(b"\t")), False
+        if opened and not indent:
+            if bare[:1].isalpha() and b"=" in bare:
+                indent, moved = opened[-1][0] + 1, True
+            elif bare[:1] == b"}" and opened[-1][1]:
+                indent = opened[-1][0]
+            if indent:
+                lines[n] = b"\t" * indent + line
+        if b"{" in bare or b"}" in bare:
+            for c in bare:
+                if c == 123:
+                    opened.append((indent, moved))
+                elif c == 125 and opened:
+                    opened.pop()
+    return b"\n".join(lines)
 
 
 def loops(g: bytes) -> set[str]:
@@ -64,6 +95,7 @@ def main(source: str, output: str, reference: str, game: str) -> None:
     save = read_save(Path(source))
     digest = hashlib.sha256(save.gamestate).hexdigest()
     ctx = RuleContext(game_dir=folder, target_version=game_version(folder) or "1.21", reference=Path(reference))
+    save.set_gamestate(tidy(save.gamestate))
     known = loops(save.gamestate)
     done = []
     for key, name in RULES.items():

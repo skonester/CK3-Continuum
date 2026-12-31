@@ -4,6 +4,7 @@
   import { ago, count } from '../lib/format';
   import { savedTooLate, type Step } from '../lib/plan';
   import Icon from './Icon.svelte';
+  import Problems from './Problems.svelte';
   import Progress from './Progress.svelte';
 
   let { step, migration }: { step: Step; migration: Migration } = $props();
@@ -16,9 +17,9 @@
   const faces = $derived(migration.results.at(-1)?.faces || []);
   const tooLate = $derived(migration.prepared && !app.fromGame ? savedTooLate(migration.prepared, app.saves) : undefined);
 
-  // While the player is in CK3 or starting a new game, watch for the save they come back with.
+  // While the player is in CK3, watch for the save they come back with.
   $effect(() => {
-    if (app.working || (step.id !== 'play' && app.needs !== 'reference')) return;
+    if (app.working || step.id !== 'play') return;
     const timer = setInterval(() => app.refresh(), 2000);
     return () => clearInterval(timer);
   });
@@ -28,6 +29,7 @@
   {#if app.working === 'convert'}
     <Progress />
   {:else if step.id === 'play'}
+    <Problems {migration} />
     {#if faces.length}
       <div class="need" data-testid="faces">
         <h3>About the faces</h3>
@@ -61,23 +63,9 @@
       <p class="soft small">Saved it in another folder? <button class="link" data-testid="pick-from-game" onclick={() => app.pickFromGame()}>Choose the file</button></p>
     {/if}
   {:else}
+    <Problems {migration} />
     <p>{about[step.id]}</p>
-    {#if app.needs === 'reference'}
-      <div class="need" data-testid="need-reference">
-        <h3>First, the app needs a new game from CK3 1.20.0.3</h3>
-        <p>It compares your campaign with a healthy save from that version. Any ruler will do.</p>
-        <ol>
-          <li>In Steam, open CK3's Properties, then Betas, and switch to 1.20.0.3 if it's listed.</li>
-          <li>Start a new game, save it straight away and quit.</li>
-          <li>Come back here. The app finds the save by itself.</li>
-        </ol>
-        <div class="actions">
-          <span class="waiting soft" role="status"><span class="dot"></span>Waiting for a 1.20.0.3 save</span>
-          <button class="link" data-testid="pick-reference" onclick={() => app.pickReference()}>Choose the file</button>
-        </div>
-      </div>
-      <p class="soft small">You can also stop here and play <strong>{migration.save.name}</strong> in CK3 1.19.0.6.</p>
-    {:else if app.needs === 'game'}
+    {#if app.needs === 'game'}
       <div class="need" data-testid="need-game">
         <h3>{app.game?.version ? `You have CK3 ${app.game.version}, and this step needs 1.21` : "The app can't find CK3 on this PC"}</h3>
         <p>It reads the 1.21 building and title rules from your installed game.{#if app.game?.version}{' '}Update CK3 in Steam, then check again.{/if}</p>

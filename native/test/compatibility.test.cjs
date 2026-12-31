@@ -148,12 +148,12 @@ test('a previously relabeled 1.19 save with older portrait schema never reinterp
   assert.ok(text.includes(`dna="${good}"`));assert.ok(text.includes('portraits_version=4'));
 });
 
-test('conversion refuses new namespace errors before publishing, while writer control retains the original data',async()=>{
+test('a new namespace error is reported and the save is written anyway, while writer control retains the original data',async()=>{
   const source=old.replace('  11={ faith_type=orthodox', ' 16777227={ faith_type=custom_other religion=3 tag="other" religious_head=4294967295 }\n  11={ faith_type=orthodox');
   const input=save(source,'1.19.0.6'), ref=save(reference,'1.20.0.3',{portraits:5});
-  const info=await inspectSave(input), before=fs.readFileSync(input), output=path.join(folder,`refused-${++serial}.ck3`);
-  await assert.rejects(writeCandidate(input,output,info.gamestateSha256,upgrade,ref),/introduced a compatibility error \(duplicate-slot\)/);
-  assert.equal(fs.existsSync(output),false);assert.deepEqual(fs.readFileSync(input),before);
+  const info=await inspectSave(input), before=fs.readFileSync(input), output=path.join(folder,`reported-${++serial}.ck3`);
+  const {problems}=await writeCandidate(input,output,info.gamestateSha256,upgrade,ref);
+  assert.ok(problems.some(p=>/didn't .*duplicate-slot/.test(p)),problems.join());assert.ok(fs.existsSync(output));assert.deepEqual(fs.readFileSync(input),before);
   const control=path.join(folder,`control-${++serial}.ck3`);const result=await writeCandidate(input,control,info.gamestateSha256,'roundtrip');
   assert.ok(result.compatibilityBefore.errorCount>0);assert.equal(result.compatibilityAfter.errorCount,result.compatibilityBefore.errorCount);
   assert.deepEqual(fs.readFileSync(control),before);

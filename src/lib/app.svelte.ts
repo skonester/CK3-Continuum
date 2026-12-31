@@ -1,5 +1,5 @@
 import type { ConversionSummary, GameStatus, Library, Phase, Reply, Save } from '../types';
-import { STEPS, isPrepared, newGame120, originOf, placeOf, savedInGame, stepIndex, type Place, type Step } from './plan';
+import { STEPS, isPrepared, originOf, placeOf, savedInGame, stepIndex, type Place, type Step } from './plan';
 
 /** One campaign's way to 1.21. `save` is replaced by each step's output. */
 export class Migration {
@@ -8,8 +8,6 @@ export class Migration {
   save = $state.raw<Save>()!;
   index = $state(0);
   prepared = $state.raw<Save | undefined>();
-  /** A new-game save the player picked by hand, if one wasn't found. */
-  reference = $state.raw<Save | undefined>();
   /** The player's own pick of the save they made in CK3. */
   picked = $state.raw<Save | undefined>();
   results = $state.raw<ConversionSummary[]>([]);
@@ -36,7 +34,6 @@ class App {
   library = $state.raw<Library>({ folder: null, saves: [] });
   loaded = $state(false);
   game = $state.raw<GameStatus | null>(null);
-  bundled = $state.raw<string[]>([]);
   migration = $state.raw<Migration | null>(null);
   error = $state('');
   notice = $state('');
@@ -46,14 +43,8 @@ class App {
   saves = $derived(this.library.saves);
   /** The save CK3 1.21 made from the prepared one, as soon as it appears. */
   fromGame = $derived(this.migration?.picked || (this.migration?.prepared && savedInGame(this.migration.prepared, this.saves)));
-  reference120 = $derived(this.migration?.reference || newGame120(this.saves));
   /** What the current step still needs from the player, if anything. */
-  needs = $derived.by((): 'reference' | 'game' | null => {
-    const step = this.migration?.step;
-    if (!step?.reference) return null;
-    if (step.reference === '1.21') return this.game?.supported ? null : 'game';
-    return this.bundled.includes(step.reference) || (step.reference === '1.20.0.3' && this.reference120) ? null : 'reference';
-  });
+  needs = $derived<'game' | null>(this.migration?.step.reference === '1.21' && !this.game?.supported ? 'game' : null);
 
   /** Unwraps a reply, showing what went wrong. */
   private take<T>(reply: Reply<T> | undefined): T | null {
@@ -67,8 +58,7 @@ class App {
 
   async start() {
     window.continuum?.onProgress(phase => this.phase = phase);
-    const [references] = await Promise.all([window.continuum?.bundledReferences(), this.refresh(), this.checkGame()]);
-    if (references?.ok) this.bundled = references.value;
+    await Promise.all([this.refresh(), this.checkGame()]);
     this.loaded = true;
   }
   async refresh() {
@@ -110,12 +100,6 @@ class App {
     const save = this.take(await window.continuum?.addDropped(file));
     if (save) this.open(save);
   }
-  async pickReference() {
-    const save = await this.browse('Choose a new game saved in CK3 1.20.0.3');
-    if (!save || !this.migration) return;
-    if (save.version !== '1.20.0.3') this.error = `That save is from CK3 ${save.version || 'an unknown version'}. This step needs one from exactly 1.20.0.3.`;
-    else this.migration.reference = save;
-  }
   async pickFromGame() {
     const save = await this.browse('Choose the save you made in CK3 1.21');
     const prepared = this.migration?.prepared;
@@ -151,8 +135,7 @@ class App {
         const summary = this.take(await window.continuum.convert({
           mode, source: migration.save.path,
           witness: id === 'repair' ? (migration.prepared || originOf(migration.save, this.saves))?.path : undefined,
-          keepMods: migration.keepMods,
-          reference: id === 'to120' && !this.bundled.includes('1.20.0.3') ? this.reference120?.path : undefined
+          keepMods: migration.keepMods
         }));
         if (!summary) return;
         migration.results = [...migration.results, summary];

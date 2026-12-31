@@ -29,9 +29,6 @@ export function originOf(save: Save, saves: Save[]) {
   const matches = saves.filter(s => on(s, '1.20') && sameMoment(s, save) && s.modified < save.modified);
   return matches.find(isPrepared) || matches[0];
 }
-/** A new 1.20.0.3 game. The app can't ship one, so it looks for the player's. */
-export const newGame120 = (saves: Save[]) =>
-  saves.find(s => s.version === '1.20.0.3' && !s.profile && ['867.1.1', '1066.9.15', '1178.10.1'].includes(s.date));
 
 export type Place =
   | { kind: 'step'; step: StepId; prepared?: Save }

@@ -35,17 +35,19 @@ export interface ConversionResult {
   sourceGamestateSha256: string; outputGamestateSha256: string;
   outputBytes: number; unchangedSpansVerified: boolean; outputVerified: boolean;
   elapsedMs: number; changes: ConversionChange[]; referenceSha256?: string;
+  /** What could not be carried over, for the player. The save is written anyway. */
+  problems: string[];
   compatibilityBefore: CompatibilityReport; compatibilityAfter: CompatibilityReport;
   contentMigration?: ContentMigration; portraitMigration?: PortraitMigration;
 }
 /** Creates a new staged file, never replaces an existing path. Experimental; not engine-validated. */
-export function writeCandidate(input: string, output: string, expected: string, mode: 'roundtrip' | 'experimental-1.16.1-to-1.19.0.6' | 'experimental-random-regions-1.16.1-to-1.19.0.6' | 'experimental-1.19.0.6-to-1.20.0.3', reference?: string): Promise<ConversionResult>;
+export function writeCandidate(input: string, output: string, expected: string, mode: 'roundtrip' | 'experimental-1.16.1-to-1.19.0.6' | 'experimental-random-regions-1.16.1-to-1.19.0.6' | 'experimental-1.19.0.6-to-1.20.0.3' | 'restore-land', reference?: string): Promise<ConversionResult>;
 
 export interface UpdateRule { id: string; name: string; edited: number; left: number; notes: string[] }
 export interface UpdateResult {
   profile: string; sourceSha256: string; outputSha256: string; referenceSha256: string; witnessSha256?: string;
   sourceGamestateSha256: string; outputGamestateSha256: string;
-  outputBytes: number; outputVerified: boolean; elapsedMs: number; rules: UpdateRule[];
+  outputBytes: number; outputVerified: boolean; elapsedMs: number; rules: UpdateRule[]; problems: string[];
   compatibilityBefore: CompatibilityReport; compatibilityAfter: CompatibilityReport;
 }
 /** CK3 1.20 -> 1.21, before (prepare) and after (repair) the game's own conversion. Creates a new file. `gameDir` is the installed game's `game` folder; repair also needs the 1.20 save of the same date as `witness`. */

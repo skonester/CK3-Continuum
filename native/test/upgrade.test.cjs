@@ -97,7 +97,7 @@ test('cleanup retains knight assignments on formerly inactive accolades',async()
   assert.ok(text.includes('playable_data={ accolades={ 5 6 }'));assert.ok(!text.includes('inactive_accolades='));
 });
 
-test('cleanup rejects ambiguous schemas, collisions, invalid obligations and dangling accolade lists',async()=>{
+test('a record cleanup cannot read is left as it was, reported, and does not stop the save',async()=>{
   const bad=[
     ['days=3921 opinion=15.75','days=3921 opinion=15.75 mystery=1',/unsupported converging/],
     ['converging={ days=3921 opinion=15.75 }','modify=15 converging={ days=3921 opinion=15.75 }',/mixed opinion/],
@@ -113,7 +113,7 @@ test('cleanup rejects ambiguous schemas, collisions, invalid obligations and dan
     ['primary=disciplinarian_attribute','types={} primary=disciplinarian_attribute',/mixed accolade type/]
   ];
   const ref=save(reference,'1.20.0.3',17);
-  for(const [a,b,error] of bad){const input=save(cleanupSource.replace(a,b)),out=path.join(folder,`cleanup-rejected-${++serial}.ck3`),info=await inspectSave(input);await assert.rejects(writeCandidate(input,out,info.gamestateSha256,profile,ref),error);assert.equal(fs.existsSync(out),false);}
+  for(const [a,b,error] of bad){const input=save(cleanupSource.replace(a,b)),out=path.join(folder,`cleanup-left-${++serial}.ck3`),info=await inspectSave(input);const {problems}=await writeCandidate(input,out,info.gamestateSha256,profile,ref);assert.ok(problems.some(p=>error.test(p)),`${error}: ${problems}`);assert.ok(body(out).toString().includes(b),b);}
 });
 
 test('1.20 migration preserves campaign identities and builds rites without reference political state',async()=>{
@@ -160,13 +160,29 @@ test('1.20 migration preserves campaign identities and builds rites without refe
   assert.deepEqual(fs.readFileSync(output),fs.readFileSync(second));
 });
 
-test('1.20 profile rejects wrong versions, references and province maps before writing',async()=>{
+test('sections 1.19 already writes are kept as they are, and only missing ones are added',async()=>{
+  const kept=[
+    'house_relations={ database={ 0={ houses={ 4 5 } fraction=-0.3 } } }','barter_missions={ database={} }',
+    'great_projects={ database={ 0=none } }','title_and_vassal_change_manager={ next_id=1656 }',
+    'situation_participant_group_manager={ database={ 0={ situation=0 characters={ 101 } } } }'
+  ];
+  const input=save(old+kept.join('\n')+'\n'),ref=save(reference,'1.20.0.3',17),output=path.join(folder,'written-by-1.19.ck3');
+  const info=await inspectSave(input);await writeCandidate(input,output,info.gamestateSha256,profile,ref);
+  const text=body(output).toString(),{sections}=await inspectSave(output);
+  for(const section of kept){
+    assert.ok(text.includes(section),section);
+    assert.equal(sections.find(s=>s.key===section.split('=')[0]).occurrences,1,section);
+  }
+  assert.ok(text.includes('situation_sub_region_manager={ database={} }'));
+  assert.ok(!text.includes('donor'));
+});
+
+test('1.20 profile rejects wrong versions and references before writing, and only warns about another map',async()=>{
   for(const [sourceText,sourceVersion,refText,refVersion,refFormat,error] of [
     [old,'1.18.4',reference,'1.20.0.3',17,/requires embedded version 1.19.0.6/],
     [old,'1.19.0.6',reference,'1.19.0.6',17,/reference must be version/],
     [old,'1.19.0.6',reference,'1.20.0.4',17,/reference must be version/],
     [old,'1.19.0.6',reference,'1.20.0.3',16,/save_game_version 17/],
-    [old,'1.19.0.6',reference.replace('provinces={ 1=', 'provinces={ 2='),'1.20.0.3',17,/matching province IDs/],
   ]) {
     const input=save(sourceText,sourceVersion),ref=save(refText,refVersion,refFormat),info=await inspectSave(input),output=path.join(folder,`rejected-${++serial}.ck3`);
     await assert.rejects(writeCandidate(input,output,info.gamestateSha256,profile,ref),error);assert.ok(!fs.existsSync(output));
@@ -175,20 +191,40 @@ test('1.20 profile rejects wrong versions, references and province maps before w
   await assert.rejects(writeCandidate(input,output,info.gamestateSha256,profile),/reference save/);assert.ok(!fs.existsSync(output));
 });
 
-test('mixed schemas, duplicate identities and dangling affiliations fail before publication',async()=>{
+test('a faith founded during play shares its parent\'s type and becomes a rite and faith of its own',async()=>{
+  // CK3 1.19 gives it the parent's faith_type. The lower ID comes second here, so the tag has to decide.
+  const founded=old.replace('  20={ faith_type=insular_celtic','  12={ faith_type=orthodox religion=3 tag="dynamic_faith_12" name="Unitarian" religious_head=4294967295 doctrine=tenet_communion }\n  9={ faith_type=orthodox religion=3 tag="dynamic_faith_9" name="Older" religious_head=4294967295 }\n  20={ faith_type=insular_celtic').replace('102={ first_name="No recorded faith" }','102={ first_name="Follower" faith=12 }');
+  const input=save(founded),ref=save(reference,'1.20.0.3',17),output=path.join(folder,'founded.ck3'),info=await inspectSave(input);
+  const {problems}=await writeCandidate(input,output,info.gamestateSha256,profile,ref),text=body(output).toString();
+  assert.deepEqual(problems,[]);
+  assert.equal(text.match(/faith_type="orthodox"/g).length,1);assert.match(text,/\n11=\{\nfaith_type="orthodox"/);
+  assert.match(text,/\n12=\{\nreligion=3\nmain_rite=12\norganization=12\ntag="dynamic_faith_12"\nname="Unitarian"/);
+  assert.equal(text.match(/rite_type=byzantine_rite/g).length,1);
+  assert.ok(text.includes('102={ first_name="Follower" rite=12 }'));
+});
+
+test('a map without some of 1.20\'s places is converted, with their holy sites left without one',async()=>{
+  const small=old.replace('7={ key=b_jerusalem holder=101 }','7={ key=b_elsewhere holder=101 }');
+  const input=save(small),ref=save(reference.replace('provinces={ 1=','provinces={ 2='),'1.20.0.3',17),output=path.join(folder,'small-map.ck3'),info=await inspectSave(input);
+  const {problems}=await writeCandidate(input,output,info.gamestateSha256,profile,ref);
+  assert.equal(problems.length,2);assert.match(problems.join('\n'),/map isn't the one 1\.20 uses[^]*holy site has no location.*b_jerusalem/);
+  assert.ok(body(output).toString().includes('holy_site_type="jerusalem"\nbarony=4294967295'));
+});
+
+test('unusual records are reported, and only a save that is already part 1.20 is refused',async()=>{
   const ref=save(reference,'1.20.0.3',17);
-  for(const [text,error] of [
-    [old+'faiths={ database={} }',/mixed legacy and target schema/],
-    [old.replace('faith=11 secret_faith=20','faith=11 rite=11 secret_faith=20'),/mixed legacy and target rite schema/],
-    [old.replace('faith=11 secret_faith=20','faith=999 secret_faith=20'),/unresolved faith ID/],
-    [old.replace('secret_faith=20','secret_faith=999'),/unresolved secret faith ID/],
-    [old.replace('11={ faith_type=orthodox','11=none 11={ faith_type=orthodox'),/duplicate database ID/],
-    [old.replace('faith_type=insular_celtic','faith_type=orthodox'),/duplicate stable identity/],
-    [old.replace('traits_lookup={ scholar poet brave }','traits_lookup={ scholar erudite poet }'),/duplicate trait identity/],
-    [old.replace('holy_site_template=jerusalem','holy_site_template=jerusalem holy_site_type=jerusalem'),/mixed holy-site identity/],
+  for(const [text,error,refused] of [
+    ...['faiths','rites','organization_manager','clerical_region_manager','theocracy_lease_manager'].map(name=>[old+name+'={ database={} }',/mixed legacy and target schema/,true]),
+    [old.replace('faith=11 secret_faith=20','faith=11 rite=11 secret_faith=20'),/already has a rite/],
+    [old.replace('faith=11 secret_faith=20','faith=999 secret_faith=20'),/follows a faith the save doesn't have.*999/],
+    [old.replace('secret_faith=20','secret_faith=999'),/secretly follows a faith.*999/],
+    [old.replace('11={ faith_type=orthodox','11=none 11={ faith_type=orthodox'),/share an ID/],
+    [old.replace('traits_lookup={ scholar poet brave }','traits_lookup={ scholar erudite poet }'),/trait is in the save twice/],
   ]) {
     const input=save(text),info=await inspectSave(input),output=path.join(folder,`ambiguous-${++serial}.ck3`);
-    await assert.rejects(writeCandidate(input,output,info.gamestateSha256,profile,ref),error);assert.ok(!fs.existsSync(output));
+    const converted=writeCandidate(input,output,info.gamestateSha256,profile,ref);
+    if(refused){await assert.rejects(converted,error);assert.ok(!fs.existsSync(output));continue;}
+    const {problems}=await converted;assert.ok(problems.some(p=>error.test(p)),`${error}: ${problems}`);assert.ok(fs.existsSync(output));
   }
 });
 
@@ -217,18 +253,18 @@ test('camp and estate owners are restored from campaign titles, with unowned slo
   assert.ok(body(validOutput).toString().includes('731={ domicile_type=camp owner_title=7 provisions=4533 buildings={ camp_main_02 } province=1 }'));
 });
 
-test('ambiguous or dangling domicile ownership fails before publishing a save',async()=>{
+test('ambiguous or dangling domicile ownership is reported and left alone',async()=>{
   const records='domiciles={ database={ 731={ domicile_type=camp owner_title=4294967295 province=1 } } }';
   const owned=old.replace('7={ key=b_jerusalem holder=101 }','7={ key=b_jerusalem holder=101 domicile=731 }');
   const ref=save(reference,'1.20.0.3',17);
   for(const [text,error] of [
     [owned,/missing domicile database/],
-    [owned+records.replace('731={','731=none 732={'),/missing domicile 731/],
-    [owned.replace('9={ key=e_campaign holder=101','9={ key=e_campaign holder=101 domicile=731')+records,/multiple title owners/],
-    [owned+records.replace('owner_title=4294967295','owner_title=9'),/conflicting owner title/],
-    [old+records.replace('owner_title=4294967295','owner_title=7'),/no reciprocal title link/],
+    [owned+records.replace('731={','731=none 732={'),/doesn't have \(731\)/],
+    [owned.replace('9={ key=e_campaign holder=101','9={ key=e_campaign holder=101 domicile=731')+records,/Two titles own/],
+    [owned+records.replace('owner_title=4294967295','owner_title=9'),/two different owners/],
+    [old+records.replace('owner_title=4294967295','owner_title=7'),/doesn't know about it/],
   ]) {
-    const input=save(text),info=await inspectSave(input),output=path.join(folder,`domicile-rejected-${++serial}.ck3`);
-    await assert.rejects(writeCandidate(input,output,info.gamestateSha256,profile,ref),error);assert.ok(!fs.existsSync(output));
+    const input=save(text),info=await inspectSave(input),output=path.join(folder,`domicile-left-${++serial}.ck3`);
+    const {problems}=await writeCandidate(input,output,info.gamestateSha256,profile,ref);assert.ok(problems.some(p=>error.test(p)),`${error}: ${problems}`);assert.ok(fs.existsSync(output));
   }
 });

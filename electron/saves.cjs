@@ -7,6 +7,8 @@ const { PREPARE, REPAIR } = require('./conversion.cjs');
 const MAX_METADATA = 4 * 1024 * 1024;
 const REPORT_HEAD = 64 * 1024;
 const START_DATES = ['867.1.1', '1066.9.15', '1178.10.1'];
+// The 1.20.0.3 game we ship ran for two days. Steam no longer offers that version, so it can't be saved again.
+const SHIPPED_120 = { version: '1.20.0.3', date: '1066.9.17' };
 
 /** Scalars by path, such as "meta_coat_of_arms/color1". The first value of a repeated key wins. */
 function readFields(text) {
@@ -72,8 +74,9 @@ async function listSaves(folder) {
   const saves = await Promise.all(names.filter(n => /\.ck3$/i.test(n)).map(n => readSave(path.join(folder, n)).catch(() => null)));
   return saves.filter(Boolean).sort((a, b) => b.modified - a.modified);
 }
-/** An untouched new game of the wanted version: the healthy example the conversions compare against. */
-const isReference = (save, wanted) => save.readable && !save.profile && START_DATES.includes(save.date) &&
+/** A new game of the wanted version: the healthy example the conversions compare against. */
+const isReference = (save, wanted) => save.readable && !save.profile &&
+  (START_DATES.includes(save.date) || (save.version === SHIPPED_120.version && save.date === SHIPPED_120.date)) &&
   (save.version === wanted || (wanted === '1.21' && save.version.startsWith('1.21.')));
 const OUR_SUFFIX = /(?:_(?:updated_to_[\d.]+|prepared_for_1\.21|converted_to_1\.21|repaired_1\.21|unchanged_copy|writer_control_v[\d.]+|\d[\d.]+_test_v[\d.]+))+(?: \(\d+\))?$/;
 /** A name that replaces neither a save nor its report. */

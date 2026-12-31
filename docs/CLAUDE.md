@@ -24,7 +24,7 @@ and a Rust addon (napi-rs). It is one person's hobby project.
 | From | Step | Code |
 | --- | --- | --- |
 | 1.16–1.18 | to 1.19.0.6 | `native/src/conversion.rs`, `world.rs` |
-| 1.19.0.6 | to 1.20.0.3 | `native/src/conversion/upgrade.rs` |
+| 1.19.0.6 | missing land first, then to 1.20.0.3 | `electron/land.cjs`, `world.rs`, `native/src/conversion/upgrade.rs` |
 | 1.20 | to 1.21, in two steps | below |
 
 1.20 to 1.21 needs the game in the middle, because CK3 does part of the conversion itself:
@@ -36,8 +36,8 @@ and a Rust addon (napi-rs). It is one person's hobby project.
    Writes `<name>_converted_to_1.21.ck3`.
 
 The Rust rules are listed in order in `run()` in `native/src/conversion/update/mod.rs`. Each one reports what it edited
-and what it left, and that goes in the `.conversion.json` beside the save. An update that would add a
-compatibility error is refused before anything is written.
+and what it left, and that goes in the `.conversion.json` beside the save. An update that adds a
+compatibility error reports it.
 
 | Rules | What they do | Where |
 | --- | --- | --- |
@@ -49,6 +49,15 @@ compatibility error is refused before anything is written.
 
 Both steps need CK3 1.21 installed (the rules read its `game/common` files) and an untouched new game saved in 1.21 as a
 reference. One is in `reference-saves/`.
+
+The earlier steps need a reference from their exact target version, also in `reference-saves/`. **Keep the 1.20.0.3 one:**
+Steam no longer offers that version (issue #1), so it can't be made again. It is dated 1066.9.17, two days into the game,
+and `isReference` in `electron/saves.cjs` allows that date for 1.20.0.3 only.
+
+**Warn, don't refuse.** The owner's rule: players want to get into the game, even if some things are wrong. A record that
+can't be converted stays as it was, goes in `problems`, and the save is still written (`Problems::attempt` in
+`conversion.rs`; a failed 1.21 rule is skipped). The app shows the list. Only refuse when no usable save can be written:
+wrong version, unreadable or changed file, missing CK3 folder, different in-game days.
 
 ## ck3-save-updater
 
@@ -82,7 +91,21 @@ These took real work to find. Most give no error message at all.
   files the save was made with, including its mods', to the ones it will be loaded with.
 - **Liege loops freeze CK3.** A custom title (`x_script_…`) can sit above an empire. Never make a title its own liege,
   directly or through others. `titles.py` checks for this and undoes the rule.
+- **The Python rules find fields by their tabs.** Our Rust steps up to 1.20 write records without them, so 4,023 titles in one
+  campaign were invisible and 32 were added twice (CK3 logs "Duplicate landed title name"). `tidy` in `updater/titles.py`
+  indents the save first. CK3's own saves never need it.
 - **Never copy people from the reference save.** It starts in 1066 and the campaign can be centuries later.
+- **A faith founded during play has its parent's `faith_type` in 1.19**, and a tag like `dynamic_faith_141`. It is not a
+  duplicate. In 1.20 such a rite has no type. The original is the one whose tag equals its type.
+- **Not every 1.19 save has the whole map.** The owner's modded ones lack 1,935 counties. CK3 puts missing land back when it
+  loads the save. A neighbouring ruler gets it, and what has no neighbour goes to the holder of the first county in the
+  save: England held 1,884 counties. So `plan_world`, which gives the land 1.19 added to new rulers in a 1.16–1.18 save,
+  also runs on 1.19.0.6 and 1.20 saves (`restore-land`, from `electron/land.cjs`, before the first step). There the empty
+  kingdoms and provinces are still in the save and get filled in. A save with the whole map is not changed, and one from a
+  different map (AGOT, Elder Kings) is left alone. **Any new starting version needs this too.**
+- **CK3 1.20 lists some of the dead twice** in `dead_unprunable`. It isn't corruption.
+- **Loading the wrong file ruins faces quietly.** The owner once loaded `_updated_to_1.20.0.3` instead of
+  `_prepared_for_1.21`. CK3 logged "Unexpected DNA string length" and replaced every face. The app didn't notice.
 - Ids carry a generation in the high byte. Use `State::next_index` for new ones.
 
 ## Checking a converted save with CK3's log
@@ -130,6 +153,10 @@ npm run test:portable
 **Known gaps**
 
 - Modded saves from 1.19 or older can still get wrong faces.
+- Land given back to a save with a smaller map has not been loaded in CK3 yet. Its rulers are all feudal, as in 1.16 saves.
+- Total conversion mods are not supported or tested. Neither is a smaller map from 1.20.1 or later: the 1.20 test saves were
+  the owner's 1.19.0.6 ones, updated to 1.20.0.3.
+- Land isn't restored in a save that was already prepared or finished. Convert the original again.
 - Some 1.20 buildings have no place in 1.21 and are dropped. The report lists them.
 - Two counts in the test campaign end up as barons, because 1.21 redraws their counties and someone else's claim wins.
 - The 1.21 cultures are added without people or land, in the state a 1066 game gives them.

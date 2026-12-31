@@ -8,6 +8,9 @@ Dustin Darcy, under the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`) with
 (1.21's new duchies and counties) and R56 (county capitals). The app starts it with the Python in `python/`, which
 `npm run python` downloads.
 
+The rules find fields by CK3's indentation, which our own steps up to 1.20 don't write. `tidy` in `titles.py` indents
+those saves first. Without it the rules miss titles that are there and add them a second time.
+
 Changed here, marked `Continuum` in the source:
 
 - Nobody is copied from the 1066 reference save. The save's own people hold the new titles.

@@ -70,7 +70,7 @@ try {
   expect(reply.ok).toBe(false);
   expect(reply.error).toContain('Choose the save again');
   const references = await page.evaluate(() => window.continuum.bundledReferences());
-  expect(references.value).toEqual(['1.19.0.6', '1.21']);
+  expect(references.value).toEqual(['1.19.0.6', '1.20.0.3', '1.21']);
   expect(errors).toEqual([]);
   await writeFile(path.join(out, 'portable-verification.json'), JSON.stringify({
     passed: true, version: pkg.version, artifact: artifactName, isolatedExecutable: true,

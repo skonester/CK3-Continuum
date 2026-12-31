@@ -25,18 +25,25 @@ function moveTitles(folder, { input, output, reference, gameDir }) {
     });
   });
 }
+const skipped = rules => rules.filter(rule => rule.left && rule.notes[0]?.startsWith('Skipped: '))
+  .map(rule => `${rule.name} could not be updated (${rule.notes[0].slice(9)})`);
 /** 1.20 to 1.21: the title rules first, then every other rule on their result. */
 async function prepare(native, data) {
   const titled = data.outputPath + '.titles.ck3';
   try {
+    let input = titled;
+    // A save the title step can't open at all still gets the other rules.
     const titles = await moveTitles(data.updaterPath,
-      { input: data.filePath, output: titled, reference: data.referencePath, gameDir: data.gameDir });
+      { input: data.filePath, output: titled, reference: data.referencePath, gameDir: data.gameDir }).catch(error => {
+      input = data.filePath;
+      return { source: data.expected, rules: [{ id: 'titles', name: 'Titles', edited: 0, left: 1, notes: ['Skipped: ' + error.message] }] };
+    });
     if (titles.source !== data.expected) throw new Error('The save changed since it was checked. Try again.');
-    const { gamestateSha256 } = await native.inspectSave(titled);
-    const result = await native.updateSave(titled, data.outputPath, gamestateSha256, data.mode, data.referencePath, data.gameDir,
+    const { gamestateSha256 } = await native.inspectSave(input);
+    const result = await native.updateSave(input, data.outputPath, gamestateSha256, data.mode, data.referencePath, data.gameDir,
       undefined, data.userDir, data.keepMods);
     const sourceSha256 = createHash('sha256').update(await fs.readFile(data.filePath)).digest('hex');
-    return { ...result, sourceSha256, sourceGamestateSha256: titles.source, rules: [...titles.rules, ...result.rules] };
+    return { ...result, sourceSha256, sourceGamestateSha256: titles.source, rules: [...titles.rules, ...result.rules], problems: [...skipped(titles.rules), ...result.problems] };
   } finally { await fs.rm(titled, { force: true }); }
 }
 module.exports = { prepare };

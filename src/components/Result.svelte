@@ -4,6 +4,7 @@
   import { count } from '../lib/format';
   import { STEPS } from '../lib/plan';
   import Icon from './Icon.svelte';
+  import Problems from './Problems.svelte';
 
   let { migration }: { migration: Migration } = $props();
   const last = $derived(migration.results.at(-1));
@@ -22,6 +23,7 @@
     <button class="button" onclick={() => app.reveal(migration.save)}>Show the file</button>
     <button class="button" onclick={app.close}>Convert another save</button>
   </div>
+  <Problems {migration} />
   <p class="soft">Keep your original save. Conversion is still experimental, so look over your realm and play a few months before you rely on the new one. Some old buildings don't exist in 1.21, and a few titles may have changed hands.</p>
   <details>
     <summary>What changed</summary>
@@ -31,7 +33,7 @@
         {#each Object.entries(result.counts) as [rule, n] (rule)}<tr><td>{rule}</td><td>{count(n)}</td></tr>{/each}
       </tbody></table>
     {/each}
-    {#if problems}<p>{count(problems)} problems that were already in the save remain.</p>{/if}
+    {#if problems}<p>The app's own check still finds {count(problems)} problems in the save.</p>{/if}
     <p class="soft small">The full report is next to the save: {last?.reportName}</p>
   </details>
 </section>

@@ -88,21 +88,23 @@ test('new regions have fresh kingdoms, reciprocal vassal contracts and preserved
  assert.equal(result.referenceSha256.length,64);assert.ok(result.changes.some(c=>c.rule==='new-region-characters'));
  const second=path.join(folder,'second.ck3');await writeCandidate(input,second,info.gamestateSha256,profile,ref);assert.deepEqual(fs.readFileSync(output),fs.readFileSync(second));
 });
-test('missing/wrong reference and ambiguous source identities fail before output publication',async()=>{
+test('a missing or wrong reference is refused, and a culture that shares its identity is not',async()=>{
  const input=save('invalid-reference-source.ck3',old),info=await inspectSave(input);
  await assert.rejects(writeCandidate(input,path.join(folder,'no-ref.ck3'),info.gamestateSha256,profile),/reference/);
  await assert.rejects(writeCandidate(input,path.join(folder,'old-ref.ck3'),info.gamestateSha256,profile,input),/reference must be version/);
  const dup=save('duplicate-source.ck3',old.replace('7={ name="Hybrid"','7={ culture_template="old" name="Hybrid"'));
  const ref=save('valid-ref.ck3',reference,'1.19.0.6');const di=await inspectSave(dup);
- await assert.rejects(writeCandidate(dup,path.join(folder,'dup-output.ck3'),di.gamestateSha256,profile,ref),/duplicate stable identity/);
- for(const name of ['no-ref.ck3','old-ref.ck3','dup-output.ck3'])assert.ok(!fs.existsSync(path.join(folder,name)));
+ const {problems}=await writeCandidate(dup,path.join(folder,'dup-output.ck3'),di.gamestateSha256,profile,ref);
+ assert.deepEqual(problems,[]);assert.match(body(path.join(folder,'dup-output.ck3')).toString(),/7=\{ culture_template="old" name="Hybrid"/);
+ for(const name of ['no-ref.ck3','old-ref.ck3'])assert.ok(!fs.existsSync(path.join(folder,name)));
 });
 
-test('reference regiments must originate in the importing province',async()=>{
+test('when the new regions cannot be added, the rest is converted and the player is told',async()=>{
  const input=save('regiment-source.ck3',old),ref=save('bad-regiment-reference.ck3',reference.replace('origin=2 max=100','origin=999 max=100'),'1.19.0.6');
  const info=await inspectSave(input),output=path.join(folder,'bad-regiment-output.ck3');
- await assert.rejects(writeCandidate(input,output,info.gamestateSha256,profile,ref),/regiment.*origin/);
- assert.ok(!fs.existsSync(output));
+ const {problems}=await writeCandidate(input,output,info.gamestateSha256,profile,ref);
+ assert.equal(problems.length,1);assert.match(problems[0],/regions 1\.19 added.*regiment.*origin/);
+ const text=body(output).toString();assert.match(text,/version="1\.19\.0\.6"/);assert.doesNotMatch(text,/origin=999/);
 });
 test('CK3 empty keys and a literal "}" key survive conversion untouched',async()=>{
  // Real saves: removed-mod decision cooldowns serialize as `=date`; a mod character id of `}` serializes as `}=id`.
@@ -116,4 +118,47 @@ test('CK3 empty keys and a literal "}" key survive conversion untouched',async()
  assert.ok(text.includes(cooldowns));assert.ok(text.includes(lookup));
  assert.ok(text.includes('first_name="Original spouse"'));
  assert.equal(result.unchangedSpansVerified,true);assert.equal(result.outputVerified,true);
+});
+test('land a mod left off the map of a 1.19 save gets rulers of its own, not existing ones',async()=>{
+ // The kingdom and its provinces are still in such a save, without a ruler or buildings.
+ const off=old.replaceAll('{ template=','{ religion_type=').replace('faiths={ 0={ religion_type=','faiths={ 0={ faith_type=')
+  .replace('91={ key=c_old',`93={ key=k_region date=9999.1.1 title_name_data={ name="Region" } } 91={ key=c_old`)
+  .replace('provinces={ 1=','provinces={ 1469={ holding={ buildings={ { } } income=0 } next_winter_target_date=1243.5.9 } 1=');
+ const row=fs.readFileSync(path.join(__dirname,'../src/conversion/data/provinces.tsv'),'utf8').split('\n').map(line=>line.split('\t')).find(([id])=>id==='1469');
+ const known=text=>text.replaceAll('b_one',row[1]).replace('2={ holding={ type=castle_holding buildings','1469={ holding={ type=castle_holding buildings').replaceAll('origin=2','origin=1469');
+ const input=save('smaller-map.ck3',off,'1.19.0.6'),ref=save('smaller-map-reference.ck3',known(reference),'1.19.0.6'),output=path.join(folder,'smaller-map-output.ck3');
+ const land='restore-land',info=await inspectSave(input),result=await writeCandidate(input,output,info.gamestateSha256,land,ref);
+ assert.deepEqual(result.problems,[]);
+ const text=body(output),game=parse(text),titles=one(one(game,'landed_titles'),'landed_titles'),people=one(game,'living');assert.ok(text.includes(originalPeople));
+ const byKey=Object.fromEntries(Object.entries(titles).map(([id,[t]])=>[one(t,'key'),{id,t}]));
+ const k=byKey.k_region,king=one(k.t,'holder');assert.equal(k.id,'93');assert.ok(Number(king)>60);assert.equal(k.t.date.length,1);assert.equal(one(k.t,'date'),'1243.5.10');
+ assert.equal(one(k.t,'capital'),byKey.c_one.id);assert.equal(one(byKey.c_one.t,'holder'),king);assert.equal(one(byKey.c_two.t,'de_facto_liege'),'93');
+ for(const key of ['e_hre','c_old','b_old'])assert.equal(one(byKey[key].t,'holder'),'10');
+ assert.ok(one(one(one(people,king),'landed_data'),'domain').$list.includes('93'));
+ assert.equal(one(byKey[row[1]].t,'holder'),king);assert.equal(byKey.b_two.t.holder,undefined);
+ const province=one(one(game,'provinces'),'1469');assert.equal(province.holding.length,1);assert.equal(one(one(province,'holding'),'type'),'castle_holding');assert.equal(one(province,'next_winter_target_date'),'1243.5.9');
+ const again=await inspectSave(output),second=await writeCandidate(output,path.join(folder,'whole-map.ck3'),again.gamestateSha256,land,ref);
+ assert.deepEqual(second.changes,[]);assert.deepEqual(second.problems,[]);
+});
+test('missing land comes back in a 1.20 save too, and not in a save from another map',async()=>{
+ const land='restore-land';
+ // 1.20 keeps faiths and rites in databases of their own, and people and counties follow a rite.
+ const modern=(text,rites)=>text.replace(/religion=\{ religions=\{.*\n/,`religion={ religions={ 0={ religion_type=old_religion faiths={ 0 } } } holy_sites={ 0={ holy_site_type=old_site } } }\nfaiths={ database={ 0={ faith_type=old_faith religion=0 } } }\nrites={ database={ ${rites} } }\n`)
+  .replaceAll(/\bfaith=(\d) (development|\})/g,'rite=$1 $2').replaceAll('faith=1 development','rite=1 development');
+ const ours=modern(old,'5={ rite_type=old_rite faith=0 data={ tag="old_rite" } } 6={ rite_type=other_rite faith=0 data={ tag="other_rite" } }').replace('c_old={ culture=7 rite=0','c_old={ culture=7 rite=6')
+  .replace('dead_unprunable={ 30={ first_name="Old dead" } }','dead_unprunable={ 30={ first_name="Old dead" } 30={ first_name="Old dead" } }');
+ const theirs=modern(reference,'0={ rite_type=old_rite faith=0 data={ tag="old_rite" } } 1={ rite_type=split_rite faith=0 data={ tag="split_rite" } }').replace('c_one={ culture=1 rite=1','c_one={ culture=1 rite=0');
+ const input=save('modern.ck3',ours,'1.20.1.1'),ref=save('modern-reference.ck3',theirs,'1.20.0.3'),output=path.join(folder,'modern-output.ck3');
+ const info=await inspectSave(input),result=await writeCandidate(input,output,info.gamestateSha256,land,ref);
+ assert.deepEqual(result.problems,[]);
+ const text=body(output),game=parse(text),counties=one(one(game,'county_manager'),'counties'),people=one(game,'living');
+ const byKey=Object.fromEntries(Object.values(one(one(game,'landed_titles'),'landed_titles')).map(([t])=>[one(t,'key'),t]));
+ // The same rite where the campaign has it. A rite 1.20 split off becomes the most followed one of its faith.
+ assert.equal(one(one(counties,'c_one'),'rite'),'5');assert.equal(one(one(counties,'c_two'),'rite'),'6');
+ const ruler=one(people,one(byKey.c_two,'holder'));assert.equal(one(ruler,'rite'),'6');assert.equal(ruler.faith,undefined);
+ assert.equal(one(byKey.c_old,'holder'),'10');assert.match(text,/version="1\.20\.1\.1"/);assert.match(text,/levels=\{ 12 0=2 1=2 \}/);
+ await assert.rejects(writeCandidate(input,path.join(folder,'modern-wrong.ck3'),info.gamestateSha256,land,save('older-reference.ck3',reference,'1.19.0.6')),/1\.20\.0\.3/);
+ const other=save('other-map.ck3',ours.replaceAll('c_old','c_winterfell'),'1.20.1.1'),oi=await inspectSave(other);
+ const left=await writeCandidate(other,path.join(folder,'other-map-output.ck3'),oi.gamestateSha256,land,ref);
+ assert.deepEqual(left.changes,[]);assert.match(left.problems[0],/different map/);
 });

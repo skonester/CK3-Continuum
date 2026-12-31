@@ -4,7 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { buildReport, writeReport } = require('./report.cjs');
-const { reportFor, commitCandidate, supportedSourceVersion, supportedReference, targetVersion, PREPARE, REPAIR } = require('./conversion.cjs');
+const { reportFor, commitCandidate, supportedSourceVersion, supportedReference, targetVersion, PREPARE, REPAIR, UPGRADE } = require('./conversion.cjs');
 const { inspectFolder, findGame, savedFolder, saveFolder } = require('./game.cjs');
 const { readSave, listSaves, isReference, freeName } = require('./saves.cjs');
 
@@ -185,6 +185,7 @@ handle('saves:convert', ({ mode, source, witness, reference, keepMods } = {}) =>
     const result = await runNative({
       operation: update ? 'update' : 'convert', filePath: source, outputPath,
       expected: inspection.gamestateSha256, mode, referencePath: example?.path,
+      landReferencePath: mode === UPGRADE || mode === PREPARE ? (await bundledReference(mode === UPGRADE ? '1.19.0.6' : '1.20.0.3'))?.path : undefined,
       gameDir: game?.game, witnessPath: before?.path, userDir: path.dirname(gameFolder()), keepMods: keepMods === true
     });
     const report = reportFor(result, path.basename(source), path.basename(destination));

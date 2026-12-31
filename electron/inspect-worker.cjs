@@ -1,13 +1,16 @@
 'use strict';
-const { PREPARE } = require('./conversion.cjs');
+const { PREPARE, UPGRADE } = require('./conversion.cjs');
 const { prepare } = require('./titles.cjs');
+const { withLand } = require('./land.cjs');
 process.parentPort.once('message', async ({ data }) => {
   try {
     const native = require(data.nativePath);
-    const value = data.operation === 'convert'
+    const value = data.operation === 'convert' && data.mode === UPGRADE
+      ? await withLand(native, data, d => native.writeCandidate(d.filePath, d.outputPath, d.expected, d.mode, d.referencePath))
+      : data.operation === 'convert'
       ? await native.writeCandidate(data.filePath, data.outputPath, data.expected, data.mode, data.referencePath || undefined)
       : data.mode === PREPARE
-        ? await prepare(native, data)
+        ? await withLand(native, data, d => prepare(native, d))
       : data.operation === 'update'
         ? await native.updateSave(data.filePath, data.outputPath, data.expected, data.mode, data.referencePath, data.gameDir, data.witnessPath, data.userDir, data.keepMods)
       : data.operation === 'lint'

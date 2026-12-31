@@ -46,7 +46,7 @@ process.parentPort.once('message', ({ data }) => {
   if (fixtures[data.mode]) {
     fs.appendFileSync(${JSON.stringify(path.join(home, 'requests.jsonl'))}, JSON.stringify(data) + '\\n');
     fs.writeFileSync(data.outputPath, Buffer.from(fixtures[data.mode], 'base64'), { flag: 'wx' });
-    reply({ profile: data.mode, rules: [{ id: 'T', name: 'Test rule', edited: 3 }], outputBytes: 1, outputSha256: '', compatibilityAfter: { errorCount: 0 } });
+    reply({ profile: data.mode, rules: [{ id: 'T', name: 'Test rule', edited: 3 }], problems: data.mode.endsWith('1.20.0.3') ? ['A holy site has no location (b_test)'] : [], outputBytes: 1, outputSha256: '', compatibilityAfter: { errorCount: 0 } });
   } else if (data.operation === 'convert') native.writeCandidate(data.filePath, data.outputPath, data.expected, data.mode, data.referencePath || undefined).then(reply, fail);
   else if (data.operation === 'lint') native.lintSave(data.filePath, data.expected).then(reply, fail);
   else native.inspectSave(data.filePath).then(reply, fail);
@@ -88,7 +88,7 @@ try {
   expect(await page.evaluate(() => ({ node: typeof window.require, process: typeof window.process, bridge: typeof window.continuum?.convert })))
     .toEqual({ node: 'undefined', process: 'undefined', bridge: 'function' });
   expect((await page.evaluate(() => window.continuum.inspect('C:/Windows/win.ini'))).ok).toBe(false);
-  expect((await page.evaluate(() => window.continuum.bundledReferences())).value).toEqual(expect.arrayContaining(['1.19.0.6', '1.21']));
+  expect((await page.evaluate(() => window.continuum.bundledReferences())).value).toEqual(['1.19.0.6', '1.20.0.3', '1.21']);
 
   await refresh();
   await expect(row('Old campaign')).toContainText('Can be converted');
@@ -128,20 +128,15 @@ try {
   expect(await readdir(folder)).toEqual(before);
   await useWorker(worker);
 
-  // 1.16 to 1.19, then a pause for the one reference save the app can't ship.
+  // Every reference save ships with the app, so it goes from 1.16 to prepared in one go.
   await page.getByTestId('run').click();
-  await expect(page.getByTestId('need-reference')).toBeVisible({ timeout: 30_000 });
-  await choose(file('Old campaign'));
-  await page.getByTestId('pick-reference').click();
-  await expect(page.getByRole('alert')).toContainText('exactly 1.20.0.3');
-  await shot('02-needs-new-game');
-  await writeFile(file('New game'), fixture('1.20.0.3', '1066.9.15', 'Murchad'));
-
-  // It notices the new game, then updates and prepares in one go.
-  await page.getByTestId('run').click({ timeout: 10_000 });
   await expect(page.getByText('Waiting for your new save')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('step-play')).toContainText('Old campaign_prepared_for_1.21');
-  await shot('03-your-turn');
+  // What didn't convert is shown, and doesn't stop anything.
+  await expect(page.getByTestId('problems')).toContainText("1 thing didn't convert cleanly");
+  await page.getByTestId('problems').getByText('Show what').click();
+  await expect(page.getByTestId('problems')).toContainText('A holy site has no location (b_test)');
+  await shot('02-your-turn');
 
   // Saving too late is caught. The right save is found, also after leaving and coming back.
   await writeFile(file('Too late'), fixture('1.21.2', '1243.5.11'));
@@ -156,14 +151,14 @@ try {
   await expect(page.getByTestId('found')).toContainText('From CK3');
   await page.getByTestId('run').click();
   await expect(page.getByTestId('result')).toContainText('Old campaign_converted_to_1.21', { timeout: 30_000 });
-  await shot('04-done');
+  await shot('03-done');
 
   // Every step got the right files.
   const requests = (await readFile(path.join(home, 'requests.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const name = value => value && path.basename(value, '.ck3');
   expect(requests.map(r => [name(r.filePath), name(r.referencePath), name(r.witnessPath)])).toEqual([
     ['Old campaign', 'Petty_King_Murchad_of_Munster_1.19.0.6', undefined],
-    ['Old campaign_updated_to_1.19.0.6', 'New game', undefined],
+    ['Old campaign_updated_to_1.19.0.6', 'Petty_King_Murchad_of_Munster_1.20.0.3', undefined],
     ['Old campaign_updated_to_1.20.0.3', 'Petty_King_Murchad_of_Munster_1_21_2', undefined],
     ['From CK3', 'Petty_King_Murchad_of_Munster_1_21_2', 'Old campaign_prepared_for_1.21']
   ]);
@@ -179,7 +174,7 @@ try {
     await expect(page.getByTestId('mods')).toContainText('This campaign used 2 mods');
     await expect(page.getByRole('radio', { name: 'Play without them' })).toBeChecked();
     if (keep) await page.getByRole('radio', { name: 'Keep using mods' }).check();
-    else await shot('05-mods');
+    else await shot('04-mods');
     await page.getByTestId('run').click();
     await expect(page.getByText('Waiting for your new save')).toBeVisible({ timeout: 30_000 });
     const last = JSON.parse((await readFile(path.join(home, 'requests.jsonl'), 'utf8')).trim().split('\n').at(-1));

@@ -72,6 +72,14 @@ test('a 1.20 save gets the titles of the 1.21 map, held by its own people', asyn
   assert.equal(result.sourceGamestateSha256, data.expected);
   await assert.rejects(prepare(native, { ...data, outputPath: data.outputPath + '2.ck3', expected: 'other' }), /changed since/);
 });
+test('titles our earlier steps wrote without indentation are not added a second time', async () => {
+  // Reads "}" and "{" inside text as text, and leaves a duchy the save already has alone.
+  const have = old.replace('de_jure_vassals={ 1 }', 'de_jure_vassals={ 1 6 }')
+    .replace('5={\n\tkey=b_dassel', '6={\nkey=d_hildesheim\nde_jure_liege=0\nholder=10\ndate=1200.1.1\ntitle_name_data={\nname="Hild } {"\n}\ntreasury={}\n}\n5={\n\tkey=b_dassel');
+  const { text } = await run('unindented', have);
+  assert.equal(text.match(/key=d_hildesheim\n/g).length, 1);
+  assert.match(text, /\n6=\{\n\tkey=d_hildesheim\n[^]*?\n\ttitle_name_data=\{\n\t\tname="Hild \} \{"\n\t\}\n\ttreasury=\{\}\n\tde_jure_vassals=\{ 2 \}\n\}/);
+});
 test('a save the title rules cannot read is converted without them, and says so', async () => {
   const { result } = await run('odd', old.replace('landed_titles={\n\tlanded_titles={', 'landed_titles={\n\tsomething_else={'));
   assert.ok(result.rules.some(r => r.left === 1 && r.notes[0].startsWith('Skipped: ')) || result.rules[0].edited === 0);

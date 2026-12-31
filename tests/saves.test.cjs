@@ -46,10 +46,19 @@ test('our own saves are recognised by report, or by name when the report was lef
   assert.equal(await write('Bob_repaired_1.21'), 'repair-1.21');
   assert.equal(await write('Bob'), null);
 });
-test('only an untouched new game serves as a reference', () => {
+test('only a new game serves as a reference', () => {
   const entry = { readable: true, profile: null, date: '1066.9.15', version: '1.21.2' };
   assert.ok(isReference(entry, '1.21') && !isReference(entry, '1.20.0.3'));
   assert.ok(!isReference({ ...entry, date: '1100.1.1' }, '1.21') && !isReference({ ...entry, profile: 'repair-1.21' }, '1.21'));
+  // The shipped 1.20.0.3 game is two days old. No other version gets that allowance.
+  assert.ok(isReference({ ...entry, date: '1066.9.17', version: '1.20.0.3' }, '1.20.0.3') && !isReference({ ...entry, date: '1066.9.17' }, '1.21'));
+});
+test('the app ships a reference for every step', async () => {
+  const saves = await listSaves(path.join(__dirname, '../reference-saves'));
+  for (const wanted of ['1.19.0.6', '1.20.0.3', '1.21']) {
+    const found = saves.find(s => isReference(s, wanted));
+    assert.ok(found && found.mods === 0, wanted);
+  }
 });
 test('new names drop our earlier suffixes and avoid saves and leftover reports', async () => {
   const root = await folder();

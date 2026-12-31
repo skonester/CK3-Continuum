@@ -22,6 +22,8 @@ export interface ConversionSummary {
   compatibilityAfter?: CompatibilityReport; contentMigration?: ContentMigration; portraitMigration?: PortraitMigration;
   /** What the player should know about how faces were carried over. */
   faces?: string[];
+  /** What could not be carried over. The save was written anyway. */
+  problems: string[];
 }
 export interface InspectedSave { name: string; inspectedAt: string; inspection: SaveInspection }
 export interface GameStatus { version: string | null; supported: boolean; steam: boolean }
